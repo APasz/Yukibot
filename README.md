@@ -221,7 +221,7 @@ The response includes each row’s contribution, total grams, country equivalent
 
 Build the frontend first. Then run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv run pytest checks/standard_drinks*_check.py -q`.
 
-**Settings** has three sections. **Appearance** includes editable colour codes. **Pinned Actions** lets you pin authorised actions in the header. **Regional** includes country and time zone settings.
+**Settings** has three sections. **Appearance** includes editable colour codes. **Pinned Actions** lets you pin authorised actions in the header. In **Regional**, select your country, time zone, date format and 12-hour or 24-hour clock. Date and time formats apply across the Portal. Discord timestamp previews and log text keep their original formats.
 
 - Click a switch, drag it or press **Space** to change a setting. A tick means on and a cross means off.
 - For named choices, click or tap anywhere to cycle through the options. Drag to an option or use the arrow keys to select it directly. The keystone under **Home Stop colour** previews the selected warning or error colour.
@@ -291,7 +291,11 @@ BOT_PROFILE=yuki YUKIBOT_PREVIEW_BROWSER=1 uv run pytest checks/preview_check.py
 
 Visitors can edit their display name, general and app aliases, Steam ID and Minecraft UUID in **Profile**. Old `/aliases` links and pinned actions still work. **Discard changes** restores the saved values. If another edit changes the profile, select **Reload profile** to discard your draft. Clearing an app alias keeps the account ID.
 
-**Users** is available to Admins and above. Search by name, alias or account ID. Select a profile to view its linked accounts, activity timestamps and history. **Open Profile** opens the user’s Yukibot profile in a new tab. Admins can change lower access levels and write private notes. Sudo can edit lower profiles, create manual profiles from **Profile**, review link requests, reset preferences and disable or enable accounts.
+Admins and above can use **Users**. Search by name, alias or account ID. The tab keeps your search, filters and sort order for each signed-in account until you close the tab. **Clear filters** keeps the sort order.
+
+Select a profile to view linked accounts, activity and history. **Open Profile** opens a new tab. Check the name, avatar, access level and Discord ID before you edit the profile. Admins can change lower access levels and write private notes. Sudo can edit lower profiles, review link requests, reset preferences and disable or enable accounts.
+
+To create a manual profile, Sudo and Root users can select **Add user** on **Users**, enter a Discord ID and optional account name, then select **Open draft**. **Save changes** creates the user. **Discard changes** returns to **Users**.
 
 Yuki creates a game-only profile when it sees a new Minecraft UUID or a Steam ID in 7 Days to Die. Save other edits first. To link the player to Discord, enter the ID in **Profile** and save. A pending link request leaves all other edits unsaved. A Sudo or Root user can select **Users → Needs review** and check the player and ID before approval. Reload the profile after approval. A link cannot transfer permissions.
 

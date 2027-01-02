@@ -155,6 +155,13 @@
             "home_stop_error": false
           }
         },
+        "date_time": {
+          "$ref": "#/$defs/ModWebChatSettings",
+          "default": {
+            "use_24_hour_time": true,
+            "date_format": "browser"
+          }
+        },
         "css_variables": {
           "additionalProperties": {
             "type": "string"
@@ -299,6 +306,34 @@
         "href"
       ],
       "title": "BrowserUtilityLink",
+      "type": "object"
+    },
+    "DateFormat": {
+      "enum": [
+        "browser",
+        "day_month_name_year",
+        "day_month_year",
+        "month_day_year",
+        "year_month_day"
+      ],
+      "title": "DateFormat",
+      "type": "string"
+    },
+    "ModWebChatSettings": {
+      "additionalProperties": false,
+      "description": "Portal date and time preferences, stored under the original web_chat key.",
+      "properties": {
+        "use_24_hour_time": {
+          "default": true,
+          "title": "Use 24 Hour Time",
+          "type": "boolean"
+        },
+        "date_format": {
+          "$ref": "#/$defs/DateFormat",
+          "default": "browser"
+        }
+      },
+      "title": "ModWebChatSettings",
       "type": "object"
     },
     "PowerButtonSettings": {

@@ -1,8 +1,41 @@
 import { validateAliasProfile } from '../generated/alias-validator.js';
-import type { AliasDraft } from './aliases';
+import { aliasDraft, emptyAliasValues, type AliasConfiguration, type AliasDraft } from './aliases';
 
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const storageKey = (ownerId: string): string => `yukibot-alias-drafts:v1:${ownerId}`;
+const manualKey = (ownerId: string, userId: string): string =>
+  `yukibot-manual-profile:${ownerId}:${userId}`;
+
+/** Pass the optional account name to Profile without including it in the URL. */
+export function stageManualProfile(
+  ownerId: string,
+  userId: string,
+  name: string,
+  storage: DraftStorage = sessionStorage,
+): void {
+  storage.setItem(manualKey(ownerId, userId), name.trim());
+}
+
+export function takeManualProfile(
+  configuration: AliasConfiguration,
+  userId: string,
+  storage: DraftStorage = sessionStorage,
+): AliasDraft | null {
+  const key = manualKey(configuration.identity.user_id, userId);
+  const name = storage.getItem(key);
+  if (name === null) return null;
+  storage.removeItem(key);
+  if (!configuration.can_manage_users) return null;
+  const draft = aliasDraft({
+    user_id: userId,
+    label: name || userId,
+    is_manual: true,
+    read_only: false,
+    values: emptyAliasValues(configuration.scopes.map((scope) => scope.key)),
+    revision: null,
+  });
+  return { ...draft, createManual: true, manualDisplayName: name };
+}
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

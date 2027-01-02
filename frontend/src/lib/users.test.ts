@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { filterProfiles, profileSubtitle, sortProfiles, type Entry } from './users';
+import {
+  defaultView,
+  filterProfiles,
+  loadDirectoryView,
+  profileSubtitle,
+  saveDirectoryView,
+  sortProfiles,
+  type Entry,
+} from './users';
 
 const robin: Entry = {
   profile_id: 1,
@@ -49,6 +57,31 @@ const blocked: Entry = {
   accounts: [{ kind: 'platform', provider: 'steam', identifier: '76561198000000002' }],
 };
 const users = [robin, blocked, guest];
+
+describe('directory preferences', () => {
+  const levels = { Guest: guest.level, User: robin.level };
+
+  it('restores search, filters and sort for the current tab and account', () => {
+    const tab = new Map<string, string>();
+    const session = {
+      getItem: (key: string) => tab.get(key) ?? null,
+      setItem: (key: string, value: string) => tab.set(key, value),
+    };
+    const view = { search: 'Ash', role: guest.level, filter: 'Game only', sort: 'Access' } as const;
+    saveDirectoryView('42', view, session);
+    expect(loadDirectoryView('42', levels, session)).toEqual(view);
+    expect(loadDirectoryView('7', levels, session)).toEqual(defaultView);
+    expect(loadDirectoryView('42', levels, { getItem: () => null })).toEqual(defaultView);
+  });
+
+  it.each([{ filter: 'toString' }, { role: 999 }, { sort: 'Unknown' }, { search: false }])(
+    'rejects invalid stored settings %o',
+    (change) => {
+      const session = { getItem: () => JSON.stringify({ ...defaultView, ...change }) };
+      expect(() => loadDirectoryView('42', levels, session)).toThrow('Invalid directory view');
+    },
+  );
+});
 
 describe('profile directory', () => {
   it('sorts without changing the source and breaks ties by name', () => {

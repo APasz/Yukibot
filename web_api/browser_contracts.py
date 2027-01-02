@@ -7,7 +7,7 @@ from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 
 from deployment_metadata import parse_deployment_revision
 from web_api.theme import BadgeTone
-from user_preferences import ModWebUserPlateAction, PowerButtonSettings
+from user_preferences import ModWebChatSettings, ModWebUserPlateAction, PowerButtonSettings
 
 NODE_PROXY_BASE = "/api/node-proxy"
 PORTAL_CONNECTION_REPORT_PATH = "/mod-web/connection-report"
@@ -70,4 +70,5 @@ class BrowserIdentity(BaseModel):
     pinned_utilities: tuple[BrowserPinnedUtility, ...] = ()
     tooltip_above_on_touch_device: bool = True
     power_buttons: PowerButtonSettings = PowerButtonSettings()
+    date_time: ModWebChatSettings = ModWebChatSettings()
     css_variables: dict[str, str] = {}

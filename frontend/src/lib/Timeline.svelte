@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { usePortalClock } from './portal-clock';
   import type { RecordingPlot } from './chart';
   import Slider from './Slider.svelte';
   import { probeLatency, sampleTime } from './metrics';
   import { browserTrace, sampleLayer } from './timeline';
 
+  const clock = usePortalClock();
   let {
     recordings,
     offset,
@@ -75,7 +77,7 @@
     else if (cursor < 0 || cursor > 1) reset();
   });
   const scale = { min: 0, max: 1000, step: 1 };
-  const reading = $derived(timestamp === null ? null : sampleTime(timestamp));
+  const reading = $derived(timestamp === null ? null : sampleTime(timestamp, clock()));
   const fractions = $derived(chartWidth < 600 ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1]);
   const x = (timestamp: number) => left + ((timestamp - start) / (end - start)) * (right - left);
   const loads = $derived(
@@ -181,11 +183,11 @@
             stroke={item.colour}
             stroke-width="1.5"
             fill="var(--mod-card)"
-            {@attach sampleLayer(() => item, 'portal', x, y)}
+            {@attach sampleLayer(() => item, 'portal', x, y, clock())}
           ></g>
         {/if}
         <path d={trace.path} stroke={item.colour} fill="none" stroke-width="2" />
-        <g fill={item.colour} {@attach sampleLayer(() => item, 'browser', x, y)}></g>
+        <g fill={item.colour} {@attach sampleLayer(() => item, 'browser', x, y, clock())}></g>
         {#each trace.ticks as tick}
           <line
             x1={tick.position}
@@ -225,7 +227,7 @@
           x={left + fraction * (right - left)}
           y={chartHeight - 10}
           text-anchor="middle"
-          class="chart-text">{sampleTime(start + fraction * (end - start))}</text
+          class="chart-text">{sampleTime(start + fraction * (end - start), clock())}</text
         >
       {/each}
     </svg>

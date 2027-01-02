@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../portal-clock';
   import { onMount, tick, untrack } from 'svelte';
   import Dialog from '../Dialog.svelte';
   import Icon from '../Icon.svelte';
@@ -6,6 +7,7 @@
   import type { NotificationCenter } from './center';
   import { groupHistory, historyEntries, historyOrder } from './history';
 
+  const clock = usePortalClock();
   let { center }: { center: NotificationCenter } = $props();
   const headingId = $props.id();
   let now = $state(Date.now());
@@ -22,7 +24,7 @@
   );
   const knownIds = $derived(new Set(order));
   const pending = $derived(notifications.filter(({ id }) => !knownIds.has(id)).length);
-  const groups = $derived(groupHistory(rows, now));
+  const groups = $derived(groupHistory(rows, now, clock()));
   const hasActive = $derived($center.visible.length > 0 || $center.queued > 0);
 
   $effect(() => {

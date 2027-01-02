@@ -36,6 +36,8 @@
 </script>
 
 <script lang="ts">
+  import { dateFormats } from './generated/date-time';
+  import { dateFormatter } from './lib/portal-clock';
   import PinnedActions from './lib/PinnedActions.svelte';
   import ChoiceLatch from './lib/ChoiceLatch.svelte';
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
@@ -63,6 +65,12 @@
     type UserSettingsConfiguration,
     type SettingsSaved,
   } from './lib/user-settings';
+
+  const exampleDate = new Date(2027, 0, 3);
+  const dateOptions = dateFormats.map((value) => ({
+    value,
+    label: value === 'browser' ? 'Browser default' : dateFormatter(value)(exampleDate),
+  }));
 
   let configuration = $state.raw<UserSettingsConfiguration | null>(null);
   const loadNotice = provideRecovery(() => configuration?.identity.user_id ?? null).load(
@@ -429,6 +437,17 @@
                     disabled={saving || loading}
                   />
                 </div>
+                <label class="field-cell">
+                  <span class="field-label" id="settings-date-label">Date format</span>
+                  <select
+                    aria-labelledby="settings-date-label"
+                    bind:value={draft.web_chat.date_format}
+                  >
+                    {#each dateOptions as option}
+                      <option value={option.value}>{option.label}</option>
+                    {/each}
+                  </select>
+                </label>
                 <ChoiceLatch {...timeFormatChoice} bind:checked={draft.web_chat.use_24_hour_time} />
               </div>
             </fieldset>
@@ -582,7 +601,7 @@
     color: var(--mod-muted);
   }
   .regional-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1fr);
   }
   .regional-grid > :global(.latch),
   .regional-grid .field-cell {
@@ -605,6 +624,9 @@
     background: var(--mod-accent);
   }
   @media (max-width: 960px) {
+    .regional-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .settings-content {
       grid-template-columns: minmax(0, 1fr);
     }

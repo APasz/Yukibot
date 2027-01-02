@@ -1,11 +1,7 @@
+import { defaultClock } from '../portal-clock';
 import type { NotificationSnapshot, NotificationView } from './center';
 
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
-export const historyDateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'full',
-  timeStyle: 'medium',
-});
 
 /** Keep active work accessible even when newer entries fill the recent history window. */
 export function historyEntries(
@@ -16,13 +12,13 @@ export function historyEntries(
   return entries;
 }
 
-export function historyTime(timestamp: number, now: number): string {
+export function historyTime(timestamp: number, now: number, clock = defaultClock): string {
   const seconds = Math.max(0, (now - timestamp) / 1000);
   if (seconds < 60) return 'Just now';
   if (seconds < 3600) return relativeTime.format(-Math.floor(seconds / 60), 'minute');
   if (seconds < 86400) return relativeTime.format(-Math.floor(seconds / 3600), 'hour');
   if (seconds < 604800) return relativeTime.format(-Math.floor(seconds / 86400), 'day');
-  return dayFormat.format(timestamp);
+  return clock.date(timestamp);
 }
 
 function dayKey(date: Date): string {
@@ -30,7 +26,11 @@ function dayKey(date: Date): string {
 }
 
 /** Group by arrival day, so later dismissal or operation updates do not move a row. */
-export function groupHistory(notifications: readonly NotificationView[], now: number) {
+export function groupHistory(
+  notifications: readonly NotificationView[],
+  now: number,
+  clock = defaultClock,
+) {
   const today = new Date(now);
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
@@ -47,8 +47,7 @@ export function groupHistory(notifications: readonly NotificationView[], now: nu
     if (!group) {
       group = {
         key,
-        label:
-          key === todayKey ? 'Today' : key === yesterdayKey ? 'Yesterday' : dayFormat.format(date),
+        label: key === todayKey ? 'Today' : key === yesterdayKey ? 'Yesterday' : clock.date(date),
         notifications: [],
       };
       groups.set(key, group);

@@ -3,6 +3,7 @@ import { validatedData } from '../api';
 import { redirectToSignIn } from '../signin';
 import { monitorNodeSegment } from '../pages';
 import { nodeStatus, pointTone } from '../node-status';
+import { portalClock, type DateTimePreferences } from '../portal-clock';
 import { clockFields } from '../time';
 
 export type Schema = components['schemas'];
@@ -129,23 +130,18 @@ export function percent(value: number | null | undefined) {
 export type Clock = ReturnType<typeof monitorClock>;
 
 /** Use the viewer's hour cycle without overriding their locale or the selected anchor zone. */
-export function monitorClock(use24Hour: boolean, locale?: string) {
+export function monitorClock(preferences: DateTimePreferences, locale?: string) {
+  const clock = portalClock(preferences, locale);
+  const use24Hour = preferences.use_24_hour_time;
   const time = clockFields(use24Hour);
-  const withSeconds = { ...time, second: '2-digit' } as const;
-  const dateTime = new Intl.DateTimeFormat(locale, {
-    ...withSeconds,
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-  });
   const zones = new Map<string, Intl.DateTimeFormat>();
   return {
     use24Hour,
-    shortTime: new Intl.DateTimeFormat(locale, time).format,
-    logTime: new Intl.DateTimeFormat(locale, withSeconds).format,
-    timestampMs: dateTime.format,
+    shortTime: clock.time,
+    logTime: clock.timeWithSeconds,
+    timestampMs: clock.withSeconds,
     timestamp(seconds: number | null | undefined) {
-      return seconds == null ? '—' : dateTime.format(seconds * 1000);
+      return seconds == null ? '—' : clock.withSeconds(seconds * 1000);
     },
     inZone(seconds: number, timeZone: string) {
       let format = zones.get(timeZone);

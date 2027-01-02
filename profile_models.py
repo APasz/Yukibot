@@ -145,6 +145,18 @@ class UserNames(BaseModel):
     display_overrides: DisplayNameOverrides = Field(default_factory=DisplayNameOverrides)
     is_manual: bool = False
 
+    def labels(self) -> list[str]:
+        """Return distinct profile names in display order."""
+        values = [
+            self.display_overrides.value,
+            self.global_name,
+            self.account,
+            *self.guild_names.values(),
+            *sorted(self.nicknames),
+            *(alias for alias, _ in self.games.values()),
+        ]
+        return list(dict.fromkeys(value for value in values if value))
+
 
 class NameCodec:
     @staticmethod

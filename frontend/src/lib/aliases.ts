@@ -7,6 +7,12 @@ export type AliasValues = Schemas['AliasValues'];
 export type AliasSaveResult = Schemas['AliasSaveResult'];
 export type AliasNotice = { tone: 'error' | 'warning'; text: string };
 
+export const profileMessages = {
+  unavailable: 'User unavailable. Showing your profile.',
+  conflict: 'The profile changed. Select Reload profile to discard your draft.',
+  duplicate: 'This draft already includes that alias.',
+} as const;
+
 export interface AliasDraft {
   profile: AliasProfile;
   values: AliasValues;
@@ -56,5 +62,21 @@ export function aliasDraft(profile: AliasProfile): AliasDraft {
     newAlias: '',
     syncPending: false,
     conflicted: false,
+  };
+}
+
+/** Refresh identity and permissions without overwriting edits made before sign-in. */
+export function resumeAliasDraft(
+  current: AliasProfile | null,
+  saved?: AliasDraft,
+): AliasDraft | null {
+  if (!current) return saved?.createManual ? saved : null;
+  if (!saved || current.read_only) return aliasDraft(current);
+  return {
+    ...saved,
+    profile: current,
+    createManual: false,
+    conflicted:
+      saved.conflicted || saved.createManual || saved.profile.revision !== current.revision,
   };
 }

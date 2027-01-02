@@ -7,41 +7,50 @@
   import AliasField from './lib/AliasField.svelte';
   import AppShell from './lib/AppShell.svelte';
   import Icon from './lib/Icon.svelte';
-  import { restoreAliasDrafts, saveAliasDrafts } from './lib/alias-drafts';
+  import { restoreAliasDrafts, saveAliasDrafts, takeManualProfile } from './lib/alias-drafts';
   import {
     aliasDraft,
     aliasDraftDirty,
-    emptyAliasValues,
+    profileMessages,
+    resumeAliasDraft,
     type AliasConfiguration,
     type AliasDraft,
     type AliasNotice,
     type AliasProfile,
   } from './lib/aliases';
-  import { api, ApiError, errorMessage, readSignal, requireData, sessionExpired } from './lib/api';
+  import {
+    api,
+    ApiError,
+    errorMessage,
+    readSignal,
+    sessionExpired,
+    validatedData,
+  } from './lib/api';
   import type { AliasesPreview } from './lib/notice-previews';
   import { notificationsFor, retryNotices } from './lib/notifications';
+  import { discordAvatar, fetchProfile } from './lib/profile-api';
   import { redirectToSignIn } from './lib/signin';
 
   let { preview: initialPreview }: { preview?: AliasesPreview } = $props();
   const preview = untrack(() => initialPreview);
   let configuration = $state.raw<AliasConfiguration | null>(preview?.configuration ?? null);
   let draft = $state<AliasDraft | null>(preview?.draft ?? null);
-  let selectedId = $state(preview?.draft.profile.user_id ?? '');
+  const selectedId = $derived(draft?.profile.user_id ?? '');
   let loading = $state(!preview);
   let saving = $state(false);
   let redirecting = false;
   let notice = $state<AliasNotice | null>(
     preview?.draft.syncPending ? null : (preview?.notice ?? null),
   );
-  let manualId = $state('');
-  let manualName = $state('');
-  let manualPanel = $state<HTMLDetailsElement>();
   let saveBarHeight = $state(0);
   let actionBar = $state<HTMLElement>();
   let syncUserId: string | null = null;
   const pendingSyncMessage = 'Changes saved locally. Waiting for Yuki to sync.';
   let syncMessage = $state(preview?.notice?.text ?? pendingSyncMessage);
   const drafts = new SvelteMap<string, AliasDraft>();
+  const otherDrafts = $derived(
+    [...drafts.values()].filter((value) => value.profile.user_id !== selectedId),
+  );
   const readOnly = $derived(
     draft?.profile.read_only ||
       (configuration &&
@@ -107,13 +116,6 @@
     else drafts.delete(draft.profile.user_id);
   }
 
-  function hasUnsavedChanges(): boolean {
-    return (
-      dirty ||
-      [...drafts.entries()].some(([id, value]) => id !== selectedId && aliasDraftDirty(value))
-    );
-  }
-
   function fail(error: unknown, retry?: () => Promise<void>): void {
     if (sessionExpired(error)) {
       try {
@@ -146,64 +148,55 @@
     window.history.replaceState(null, '', url);
   }
 
-  function updateSavedProfile(profile: AliasProfile): void {
-    if (!configuration) return;
-    let { identity, users } = configuration;
+  function updateOwnAlias(profile: AliasProfile): void {
+    if (!configuration || profile.user_id !== configuration.identity.user_id) return;
     const alias = profile.values.display_name || null;
-    if (profile.user_id === identity.user_id && alias !== identity.display_alias)
-      identity = { ...identity, display_alias: alias };
-    if (!users.some((user) => user.user_id === profile.user_id && user.label === profile.label)) {
-      users = users.filter((user) => user.user_id !== profile.user_id);
-      users.push({ user_id: profile.user_id, label: profile.label });
-      users.sort((a, b) => a.label.localeCompare(b.label));
-    }
-    if (identity !== configuration.identity || users !== configuration.users)
-      configuration = { ...configuration, identity, users };
+    if (alias !== configuration.identity.display_alias)
+      configuration = {
+        ...configuration,
+        identity: { ...configuration.identity, display_alias: alias },
+      };
   }
 
-  function aliasData<T>(result: { data?: T; error?: unknown; response: Response }): T {
-    const messages: Partial<Record<number, string>> = {
-      413: 'These values are too large to save. Check your entries and try again.',
-      422: 'Some values are invalid. Check your entries and try again.',
-    };
-    const error = result.error;
-    if (
-      error &&
-      typeof error === 'object' &&
-      'detail' in error &&
-      typeof error.detail === 'string'
-    ) {
-      messages[result.response.status] = error.detail;
+  async function loadDraft(userId: string, reload: boolean): Promise<AliasDraft | null> {
+    if (userId !== configuration?.identity.user_id && !/^\d+$/.test(userId)) return null;
+    try {
+      const current = await fetchProfile(userId);
+      return resumeAliasDraft(current, reload ? undefined : drafts.get(userId));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 422) return null;
+      throw error;
     }
-    return requireData(result, messages);
   }
 
   async function selectUser(userId: string, reload = false): Promise<void> {
-    if (saving || loading) return;
+    if (!configuration || saving || loading) return;
     rememberDraft();
     loading = true;
     notice = null;
     try {
-      const saved = reload ? undefined : drafts.get(userId);
-      const next =
-        saved ??
-        aliasDraft(
-          aliasData(
-            await api.GET('/api/aliases/users/{user_id}', {
-              params: { path: { user_id: userId } },
-              signal: AbortSignal.timeout(15000),
-            }),
-          ),
-        );
+      const owner = configuration.identity.user_id;
+      let next = await loadDraft(userId, reload);
+      if (!next && userId !== owner) {
+        drafts.delete(userId);
+        next = await loadDraft(owner, false);
+        notifications.notify({
+          tone: 'warning',
+          message: profileMessages.unavailable,
+        });
+      }
+      if (!next) throw new Error('Cannot load your profile.');
       draft = next;
       syncMessage = pendingSyncMessage;
-      drafts.delete(userId);
-      if (!saved) updateSavedProfile(next.profile);
-      selectedId = userId;
+      drafts.delete(next.profile.user_id);
+      updateOwnAlias(next.profile);
       feedback.clear('load');
-      updateUserUrl(userId);
-      if (draft.conflicted)
-        notice = { tone: 'warning', text: 'This draft conflicts with a newer saved profile.' };
+      updateUserUrl(next.profile.user_id);
+      if (next.conflicted)
+        notice = {
+          tone: 'warning',
+          text: profileMessages.conflict,
+        };
     } catch (error) {
       fail(error, () => selectUser(userId, reload));
     } finally {
@@ -216,48 +209,41 @@
     loading = true;
     notice = null;
     try {
-      configuration = aliasData(await api.GET('/api/aliases/config', { signal: readSignal() }));
-      let restored: ReturnType<typeof restoreAliasDrafts> = null;
+      configuration = validatedData(await api.GET('/api/aliases/config', { signal: readSignal() }));
+      feedback.clear('load');
+      const { identity, can_manage_users } = configuration;
+      const owner = identity.user_id;
+      const requested = identity.is_admin
+        ? new URLSearchParams(window.location.search).get('user')
+        : null;
+      let userId = requested || owner;
+      let manual: AliasDraft | null = null;
       try {
-        restored = restoreAliasDrafts(configuration.identity.user_id);
-        feedback.clear('drafts');
-      } catch (error) {
-        feedback.show(
-          'drafts',
-          `Could not restore alias drafts: ${errorMessage(error)}`,
-          initialize,
-        );
-      }
-      const requested = new URLSearchParams(window.location.search).get('user');
-      const owner = configuration.identity.user_id;
-      let userId = owner;
-      let warning: string | undefined;
-      if (restored) {
-        // Sign-in can change both the actor's access and the available profiles.
-        const listed = new Set(configuration.users.map((user) => user.user_id));
-        for (const [id, saved] of restored.drafts) {
-          if (
-            id !== owner &&
-            (!configuration.can_manage_users || (!saved.createManual && !listed.has(id)))
-          ) {
-            warning = 'Some profiles are no longer available. Yuki could not restore their drafts.';
-            continue;
+        if (requested) manual = takeManualProfile(configuration, requested);
+        const restored = restoreAliasDrafts(owner);
+        if (restored) {
+          for (const [id, saved] of restored.drafts) {
+            if (id === owner || can_manage_users) drafts.set(id, saved);
           }
-          if (saved.createManual && listed.has(id)) {
-            saved.createManual = false;
-            saved.conflicted = true;
-          }
-          drafts.set(id, saved);
+          if (!requested && drafts.has(restored.selectedId)) userId = restored.selectedId;
+          if (drafts.size < restored.drafts.size)
+            notifications.notify({
+              tone: 'warning',
+              message: 'Access changed. Some drafts are unavailable.',
+            });
         }
+      } catch (error) {
+        notifications.notify({
+          tone: 'warning',
+          message: `Cannot restore drafts. ${errorMessage(error)}`,
+        });
       }
-      if (restored && drafts.has(restored.selectedId)) userId = restored.selectedId;
-      else if (requested && configuration.identity.is_admin) {
-        if (configuration.users.some((user) => user.user_id === requested)) userId = requested;
-        else warning = 'The requested user is unavailable. Showing your profile.';
+      if (manual && !drafts.has(userId)) {
+        draft = manual;
+        return;
       }
       loading = false;
       await selectUser(userId);
-      if (warning && draft) notifications.notify({ tone: 'warning', message: warning });
     } catch (error) {
       fail(error, initialize);
     } finally {
@@ -275,7 +261,7 @@
     const value = draft.newAlias.trim();
     if (!value) return true;
     if (draft.values.general_aliases.some((alias) => alias.toLowerCase() === value.toLowerCase())) {
-      notice = { tone: 'error', text: 'That general alias is already in this draft.' };
+      notice = { tone: 'error', text: profileMessages.duplicate };
       return false;
     }
     draft.values.general_aliases = [...draft.values.general_aliases, value];
@@ -289,7 +275,7 @@
     saving = true;
     notice = null;
     try {
-      const result = aliasData(
+      const result = validatedData(
         await api.PUT('/api/aliases/users/{user_id}', {
           params: { path: { user_id: draft.profile.user_id } },
           body: {
@@ -300,11 +286,12 @@
           },
           signal: AbortSignal.timeout(45000),
         }),
+        { 413: 'The profile is too large. Shorten your entries and try again.' },
       );
       draft = aliasDraft(result.profile);
       draft.syncPending = result.sync_state === 'pending';
       drafts.delete(result.profile.user_id);
-      updateSavedProfile(result.profile);
+      updateOwnAlias(result.profile);
       syncMessage = result.message;
       updateUserUrl(result.profile.user_id);
     } catch (error) {
@@ -323,82 +310,24 @@
     }
     drafts.delete(draft.profile.user_id);
     notice = null;
-    if (draft.createManual && configuration) {
+    if (draft.createManual) {
       draft = null;
-      await selectUser(configuration.identity.user_id);
+      const previous = otherDrafts[0];
+      if (previous) await selectUser(previous.profile.user_id);
+      else window.location.replace('/users');
     } else {
       const syncPending = draft.syncPending;
       draft = aliasDraft($state.snapshot(draft.profile));
       draft.syncPending = syncPending;
     }
   }
-
-  async function prepareManualUser(): Promise<void> {
-    if (!configuration?.can_manage_users || saving || loading) return;
-    const userId = manualId.trim();
-    const duplicate: AliasNotice = {
-      tone: 'error',
-      text: 'This user is already listed. Select the existing profile.',
-    };
-    if (
-      userId === selectedId ||
-      configuration.users.some((user) => user.user_id === userId) ||
-      drafts.has(userId)
-    ) {
-      notice = duplicate;
-      return;
-    }
-    loading = true;
-    try {
-      const result = await api.GET('/api/aliases/users/{user_id}', {
-        params: { path: { user_id: userId } },
-        signal: AbortSignal.timeout(15000),
-      });
-      if (result.response.status !== 404) {
-        const profile = aliasData(result);
-        updateSavedProfile(profile);
-        notice = duplicate;
-        return;
-      }
-    } catch (error) {
-      fail(error);
-      return;
-    } finally {
-      loading = false;
-    }
-    rememberDraft();
-    const name = manualName.trim();
-    const profile: AliasProfile = {
-      user_id: userId,
-      label: name ? `${name} (${userId})` : userId,
-      is_manual: true,
-      read_only: false,
-      values: emptyAliasValues(configuration.scopes.map((scope) => scope.key)),
-      revision: null,
-    };
-    draft = { ...aliasDraft(profile), createManual: true, manualDisplayName: name };
-    selectedId = userId;
-    manualId = '';
-    manualName = '';
-    if (manualPanel) manualPanel.open = false;
-    notice = null;
-  }
 </script>
 
 <svelte:head><title>Profile · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
-    if (!preview && !redirecting && hasUnsavedChanges()) event.preventDefault();
-  }}
-  onkeydown={(event) => {
-    if (event.key === 'Escape' && manualPanel?.open) {
-      manualPanel.open = false;
-      manualPanel.querySelector('summary')?.focus();
-    }
-  }}
-  onpointerdown={(event) => {
-    if (manualPanel?.open && event.target instanceof Node && !manualPanel.contains(event.target))
-      manualPanel.open = false;
+    if (!preview && !redirecting && (dirty || otherDrafts.some(aliasDraftDirty)))
+      event.preventDefault();
   }}
 />
 
@@ -414,46 +343,26 @@
       <section class="panel alias-management" aria-label="Profile identity">
         <div class="alias-person">
           <span class="profile-avatar">
-            <Avatar src={ownProfile ? configuration.identity.avatar_uri : null}>
+            <Avatar
+              src={ownProfile
+                ? configuration.identity.avatar_uri
+                : discordAvatar(selectedId, draft.profile.avatar_hash)}
+            >
               <Icon name={draft.createManual ? 'plus' : 'account'} />
             </Avatar>
           </span>
-          {#if configuration.can_manage_users}
-            <label class="field-cell alias-user-select"
-              ><span class="field-label">Editing user</span>
-              <select
-                value={selectedId}
-                disabled={saving || loading}
-                onchange={(event) => {
-                  const userId = event.currentTarget.value;
-                  event.currentTarget.value = selectedId;
-                  void selectUser(userId);
-                }}
-              >
-                {#each configuration.users as user}<option value={user.user_id}
-                    >{user.label}{user.user_id === configuration.identity.user_id
-                      ? ' · You'
-                      : ''}{drafts.has(user.user_id) ? ' · Draft' : ''}</option
-                  >{/each}
-                {#each [...drafts.values()].filter((value) => value.createManual) as value}<option
-                    value={value.profile.user_id}>{value.profile.label} · New</option
-                  >{/each}
-                {#if draft.createManual && !drafts.has(selectedId)}<option value={selectedId}
-                    >{draft.profile.label} · New</option
-                  >{/if}
-              </select>
-            </label>
-          {:else}
-            <div class="profile-owner">
-              <strong
-                >{ownProfile ? configuration.identity.display_name : draft.profile.label}</strong
-              >
-              <span>{ownProfile ? 'Your profile' : 'Read only'}</span>
+          <div class="profile-owner">
+            <strong>{draft.profile.label}</strong>
+            <div class="profile-meta">
+              {#if draft.createManual}
+                <span class="mode">New draft</span>
+              {:else}
+                {#if ownProfile}<span>Your profile</span>{/if}
+                {#if draft.profile.level_label}<span>{draft.profile.level_label} access</span>{/if}
+                {#if readOnly}<span class="mode">Read only</span>{/if}
+              {/if}
             </div>
-          {/if}
-          {#if draft.createManual || (configuration.can_manage_users && readOnly)}
-            <span class="mode">{draft.createManual ? 'New draft' : 'Read only'}</span>
-          {/if}
+          </div>
         </div>
         <div class="discord-id">
           {#key selectedId}<AccountId provider="Discord" identifier={selectedId} />{/key}
@@ -463,50 +372,19 @@
             ><Icon name="players" />Users<Icon name="external" /></a
           >
         {/if}
-        {#if configuration.can_manage_users}
-          <details
-            class="alias-manual"
-            bind:this={manualPanel}
-            ontoggle={(event) => {
-              const panel = event.currentTarget;
-              if (panel.open && panel.querySelector('summary:focus'))
-                panel.querySelector('input')?.focus();
-            }}
-          >
-            <summary data-menu-side="south"><Icon name="plus" />Add user</summary>
-            <form
-              onsubmit={(event) => {
-                event.preventDefault();
-                void prepareManualUser();
-              }}
-            >
-              <div class="field-grid alias-manual-fields">
-                <label class="field-cell"
-                  ><span class="field-label">Discord user ID</span><input
-                    bind:value={manualId}
-                    inputmode="numeric"
-                    required
-                    autocomplete="off"
-                    disabled={saving || loading}
-                  /></label
-                >
-                <label class="field-cell"
-                  ><span class="field-label">Account display name (optional)</span><input
-                    bind:value={manualName}
-                    autocomplete="off"
-                    disabled={saving || loading}
-                  /></label
-                >
-              </div>
-              <div class="action-group">
-                <button type="submit" disabled={saving || loading}
-                  ><Icon name="folder" />Open draft</button
-                >
-              </div>
-            </form>
-          </details>
-        {/if}
       </section>
+      {#if otherDrafts.length}
+        <div class="action-group">
+          {#each otherDrafts as saved (saved.profile.user_id)}
+            <button
+              type="button"
+              disabled={saving || loading}
+              onclick={() => selectUser(saved.profile.user_id)}
+              >Resume draft · {saved.profile.label}</button
+            >
+          {/each}
+        </div>
+      {/if}
     {/if}
 
     {#if notice}
@@ -706,23 +584,24 @@
   }
   .profile-owner {
     display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
     padding: 12px 4px;
     font-size: 0.92rem;
   }
-  .profile-owner span,
-  .mode {
+  .profile-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 8px;
     font-size: 0.76rem;
     color: var(--mod-muted);
   }
+  .profile-meta span + span {
+    border-inline-start: 1px solid var(--mod-border-hot);
+    padding-inline-start: 8px;
+  }
   .mode {
     color: var(--mod-warning-text);
-  }
-  .alias-user-select {
-    flex: 1;
-  }
-  .alias-user-select select {
-    width: 100%;
-    min-width: 0;
   }
   .discord-id,
   .directory-link {
@@ -777,56 +656,9 @@
     .directory-link :global(svg:last-child) {
       display: none;
     }
-    .alias-management .alias-manual summary {
-      padding: 8px;
-    }
   }
-  .alias-manual {
-    position: relative;
-    flex-shrink: 0;
-    padding: 0;
-    border: 0;
-  }
-  .alias-manual summary {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 100%;
-    min-height: var(--control-height);
-    padding: 8px 12px;
-    border-inline-start: 1px solid var(--mod-border);
-    font-size: 0.75rem;
-    font-weight: 700;
-    list-style: none;
-  }
-  .alias-manual summary:focus-visible {
-    outline-offset: -3px;
-  }
-  .alias-manual summary::-webkit-details-marker {
-    display: none;
-  }
-  .alias-manual summary:hover,
-  .alias-manual[open] summary {
-    background: var(--mod-accent-wash);
-  }
-  .alias-manual form {
-    display: grid;
-    gap: 0;
-    position: absolute;
-    right: -1px;
-    top: 100%;
-    width: min(360px, calc(100vw - 2 * var(--layout-gutter) - 16px));
-    background: var(--mod-card);
-    border: 1px solid var(--mod-border-hot);
-    z-index: 5;
-    box-shadow: 0 16px 40px #000b;
-  }
-  .alias-manual-fields,
   .alias-name-fields {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .alias-manual .action-group {
-    border-width: 1px 0 0;
   }
   .alias-editor {
     --save-bar-inset: 12px;
@@ -934,13 +766,8 @@
     }
   }
   @media (max-width: 430px) {
-    .alias-management:has(.alias-manual) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
     .alias-person,
     .discord-id {
-      grid-column: 1;
       padding-inline: 8px 2px;
       gap: 0;
     }
@@ -950,16 +777,6 @@
     .profile-avatar {
       flex-basis: 32px;
       height: 32px;
-    }
-    .alias-management:has(.alias-manual) .directory-link {
-      grid-area: 1/2;
-      border-bottom: 1px solid var(--mod-border);
-    }
-    .alias-manual {
-      grid-area: 2/2;
-    }
-    .alias-management .alias-manual summary {
-      gap: 4px;
     }
   }
   @media (max-width: 480px) {

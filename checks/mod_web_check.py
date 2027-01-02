@@ -5109,14 +5109,14 @@ class ModWebTests(unittest.TestCase):
             "name,optional\nRegular,\nClient Optional,True",
         )
 
-    def test_alias_target_label_does_not_duplicate_unknown_discord_id(self) -> None:
+    def test_profile_uses_discord_id_when_the_user_has_no_names(self) -> None:
         cache = object.__new__(identity.Name_Cache)
-        cache.by_id = {}
+        cache.by_id = {42: identity.UserNames()}
         user = ModWebUser(discord_id=123, username="viewer", global_name=None, avatar_hash=None)
 
-        label = ModWebService._alias_target_label(name_cache=cache, user_id=42, viewer=user)
+        profile = ModWebService()._alias_profile(cache, 42, user)
 
-        self.assertEqual(label, "42")
+        self.assertEqual(profile.label, "42")
 
     def test_alias_known_scopes_includes_configured_app_scopes_without_manager(
         self,

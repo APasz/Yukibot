@@ -1,3 +1,4 @@
+import type { PortalClock } from './portal-clock';
 import type { components, operations } from '../generated/api';
 import { api, requireData } from './api';
 
@@ -43,14 +44,14 @@ export function referenceLabel(option: ReferenceOption): string {
   return option.summary ? `${reference} · ${option.summary}` : reference;
 }
 
-const localTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const detailedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'long' });
-
-export function mirrorTimestamp(timestamp: string): { text: string; title: string } {
+export function mirrorTimestamp(
+  timestamp: string,
+  clock: PortalClock,
+): { text: string; title: string } {
   const instant = new Date(timestamp);
   return {
-    text: localTime.format(instant),
-    title: `Local: ${detailedTime.format(instant)}\nUTC: ${instant.toISOString()}`,
+    text: clock.dateTime(instant),
+    title: `Local: ${clock.detailed(instant)}\nUTC: ${clock.utc(instant)}`,
   };
 }
 

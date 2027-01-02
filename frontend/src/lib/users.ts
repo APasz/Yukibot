@@ -90,6 +90,62 @@ const order = {
 export type ProfileOrder = keyof typeof order;
 export const sortOptions = Object.keys(order);
 
+export interface DirectoryView {
+  search: string;
+  filter: ProfileFilter;
+  role: Entry['level'] | null;
+  sort: ProfileOrder;
+}
+
+export const defaultView: Readonly<DirectoryView> = {
+  search: '',
+  filter: 'All',
+  role: null,
+  sort: 'Name',
+};
+
+const viewKey = (owner: string) => `yukibot.users.v1.${owner}`;
+
+function isDirectoryView(
+  view: unknown,
+  levels: Models['UserDirectory']['levels'],
+): view is DirectoryView {
+  return (
+    view !== null &&
+    typeof view === 'object' &&
+    'search' in view &&
+    typeof view.search === 'string' &&
+    'filter' in view &&
+    typeof view.filter === 'string' &&
+    Object.hasOwn(filters, view.filter) &&
+    'sort' in view &&
+    typeof view.sort === 'string' &&
+    Object.hasOwn(order, view.sort) &&
+    'role' in view &&
+    (view.role === null || Object.values(levels).some((level) => level === view.role))
+  );
+}
+
+export function loadDirectoryView(
+  owner: string,
+  levels: Models['UserDirectory']['levels'],
+  storage: Pick<Storage, 'getItem'> = sessionStorage,
+): DirectoryView {
+  const raw = storage.getItem(viewKey(owner));
+  if (raw === null) return { ...defaultView };
+  const view: unknown = JSON.parse(raw);
+  if (!isDirectoryView(view, levels)) throw new Error('Invalid directory view.');
+  return view;
+}
+
+export function saveDirectoryView(
+  owner: string,
+  view: DirectoryView,
+  storage: Pick<Storage, 'setItem'> = sessionStorage,
+): void {
+  storage.setItem(viewKey(owner), JSON.stringify(view));
+}
+
 export function sortProfiles(users: readonly Entry[], sort: ProfileOrder): Entry[] {
   const compare = order[sort];
   return [...users].sort(sort === 'Name' ? compare : (a, b) => compare(a, b) || order.Name(a, b));

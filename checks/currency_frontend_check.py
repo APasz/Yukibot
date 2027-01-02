@@ -22,7 +22,14 @@ from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH
 from currency_definitions import Currency
 from currency_fallback import DAILY_CALL_LIMIT, QUOTE_HOURS, CurrencyPair, FallbackFailure, FallbackRate
 from currency_rates import STALE_AFTER, CurrencyRateProvider, CurrencyRateSnapshot, ReferenceRates, publication_date
-from user_preferences import ModWebUserPlateAction, ModWebUserPlateSettings, ModWebUserSettings, PinnedAction
+from user_preferences import (
+    DateFormat,
+    ModWebChatSettings,
+    ModWebUserPlateAction,
+    ModWebUserPlateSettings,
+    ModWebUserSettings,
+    PinnedAction,
+)
 from web_api.browser import MAX_BROWSER_JSON_BYTES
 from web_api.currency_routes import create_currency_router
 
@@ -48,6 +55,7 @@ def calculator(settings: SettingsFixture) -> Iterator[SettingsFixture]:
         user_id=42,
         settings=ModWebUserSettings(
             country=Country.AUSTRALIA,
+            web_chat=ModWebChatSettings(date_format=DateFormat.YEAR_MONTH_DAY),
             user_plate=ModWebUserPlateSettings(pins=(PinnedAction(action=ModWebUserPlateAction.CURRENCY),)),
         ),
     )
@@ -156,6 +164,9 @@ def test_currency_dialog(calculator: SettingsFixture, width: int, mobile: bool) 
         rows = dialog.locator("tbody tr")
         expect(amount).to_have_value("1")
         expect(source).to_have_value("AUD")
+        snapshot = conversion.reference_rates.cached
+        assert snapshot
+        expect(dialog.locator(".stamp")).to_have_text(f"ECB · {snapshot.as_of}")
         expect(rows).to_have_count(len(Currency) - 1)
         expect(dialog.locator(".subtotal")).to_contain_text("1.000 AUD")
         assert not calculations
@@ -346,6 +357,7 @@ def test_quotes_do_not_replace_reference_amounts_or_run_on_edit(calculator: Sett
         backup.assert_not_called()
         dialog.get_by_role("button", name="Fetch quote").click()
         expect(dialog.get_by_role("status")).to_contain_text("2,420.000 JPY")
+        expect(dialog.get_by_role("status")).to_contain_text(f"rates as of {now.date()}")
         expect(dialog.locator("tbody td.converted").first).to_have_text("—")
         amount.fill("10")
         expect(dialog.locator(".subtotal")).to_contain_text("10.000 AUD")

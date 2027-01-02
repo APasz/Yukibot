@@ -12,9 +12,11 @@
   import { comparisonPins } from '../comparison-pins.svelte';
   import type { SettingsSaved } from '../user-settings';
   import { comparisonTargets } from '../comparisons';
+  import { usePortalClock } from '../portal-clock';
   import BackupQuote from './BackupQuote.svelte';
   import {
     newDraft,
+    rateLabels,
     type Comparison,
     type Configuration,
     type Currency,
@@ -40,6 +42,8 @@
   const request = $derived(draft && { source: draft.source, amount: draft.amount });
   // The provider and unit rates remain valid while a new amount is being entered.
   const rates = $derived(latest?.data);
+  const clock = usePortalClock();
+  const labels = $derived(rates && rateLabels(rates.rate, clock()));
   const current = $derived(!lengthIssue && latest?.input === request);
   const comparison = $derived(current ? rates : undefined);
   const invalid = $derived(
@@ -132,9 +136,9 @@
   retryLabel={pins.failure ? 'Reload pins' : 'Retry'}
 >
   {#snippet status()}
-    {#if rates}
-      <span class="stamp" class:warning={rates.needs_backup} data-tooltip={rates.summary}>
-        {rates.stamp}
+    {#if rates && labels}
+      <span class="stamp" class:warning={rates.needs_backup} data-tooltip={labels.summary}>
+        {labels.stamp}
       </span>
     {:else if config && pending}
       <span class="stamp loading" role="status">Loading rates…</span>
@@ -175,12 +179,12 @@
           </strong>
         </div>
       </div>
-      {#if rates?.needs_backup && request}
+      {#if rates?.needs_backup && labels && request}
         <BackupQuote
           {config}
           {request}
           bind:target={draft.target}
-          summary={rates.summary}
+          summary={labels.summary}
           disabled={!comparison}
         />
       {/if}

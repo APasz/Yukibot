@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ToggleRail from '../../ToggleRail.svelte';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import type { Language } from '@codemirror/language';
@@ -6,7 +7,6 @@
   import Dialog from '../../Dialog.svelte';
   import { bytes } from '../../metrics';
   import type { InstancePath } from '../api';
-  import { formatModified } from '../files';
   import { downloadUrl, type FileAction, type Root } from './catalogue';
   import type { Draft } from './draft.svelte';
   import { formatFor } from './languages';
@@ -15,6 +15,7 @@
   import CodeEditor from './CodeEditor.svelte';
   import Review from './Review.svelte';
 
+  const clock = usePortalClock();
   let {
     active,
     draft,
@@ -177,7 +178,7 @@
     <div class="tail">
       <span>{format?.name ?? 'Text'}</span>
       {#if fileSize !== undefined}<span data-tooltip="Saved size">{bytes(fileSize)}</span>{/if}
-      {#if entry}<span class="modified">Edited {formatModified(entry.modified_at)}</span>{/if}
+      {#if entry}<span class="modified">Edited {clock().dateTime(entry.modified_at)}</span>{/if}
       <span class="position">{position}</span><span>UTF-8</span>
     </div>
   </div>

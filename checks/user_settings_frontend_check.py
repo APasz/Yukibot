@@ -24,6 +24,7 @@ from checks.user_settings_helpers import SettingsFixture, settings_server
 from checks.user_settings_helpers import settings as settings
 from discord_time import RoundingUnit, TimestampStyle
 from user_preferences import (
+    DateFormat,
     HiddenValueStyle,
     ModWebTimestampSettings,
     ModWebUserPlateAction,
@@ -249,7 +250,11 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert profile.values.appearance.hidden_value_style is HiddenValueStyle.SEGMENTS
     payload = profile.model_dump(mode="json")
     del payload["values"]["appearance"]["hidden_value_style"]
+    del payload["values"]["web_chat"]["date_format"]
     assert UserSettingsProfile.model_validate(payload) == profile
+    payload["values"]["web_chat"]["date_format"] = "unknown"
+    assert client.put("/api/user-settings", headers=AUTH, json=payload).status_code == 422
+    payload["values"]["web_chat"]["date_format"] = "day_month_year"
     payload["values"]["appearance"]["app_settings_page_size"] = "all"
     payload["values"]["appearance"]["hidden_value_style"] = "spliced_type"
     payload["values"]["appearance"]["primary_color_hex"] = "#22c55e"
@@ -269,6 +274,8 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
     assert saved.appearance.hidden_value_style is HiddenValueStyle.SPLICED_TYPE
     assert store.get(user_id=7).appearance.hidden_value_style is HiddenValueStyle.SEGMENTS
     assert not saved.appearance.tooltip_above_on_touch_device and not saved.web_chat.use_24_hour_time
+    assert saved.web_chat.date_format is DateFormat.DAY_MONTH_YEAR
+    assert store.get(user_id=7).web_chat.date_format is DateFormat.BROWSER
     assert saved.country is config.Country.AUSTRALIA
     assert len(saved.user_plate.pins) == 3
     assert saved.timestamp == ModWebTimestampSettings(
@@ -283,6 +290,7 @@ def test_save_round_trips_existing_controls_without_losing_timestamp_defaults(
         ("Currency", False), ("About", True),
     ]
     assert not result.identity.tooltip_above_on_touch_device
+    assert result.identity.date_time == saved.web_chat
     assert result.profile.values == saved
     reordered = result.profile.model_dump(mode="json")
     reordered["values"]["user_plate"]["pins"].reverse()
@@ -504,7 +512,15 @@ def check_regional_controls(page: Page, width: int) -> None:
     from playwright.sync_api import Route, expect
 
     grid = page.locator(".regional-grid")
-    assert_connected(*grid.locator(":scope > *").all(), stacked=width <= 600, divider=1)
+    controls = grid.locator(":scope > *").all()
+    if 600 < width <= 960:
+        country, zone, date, time = controls
+        assert_connected(country, zone, divider=1)
+        assert_connected(date, time, divider=1)
+        assert_connected(country, date, stacked=True, divider=1)
+        assert_connected(zone, time, stacked=True, divider=1)
+    else:
+        assert_connected(*controls, stacked=width <= 600, divider=1)
     if width > 600:
         assert_connected(grid.get_by_label("Country", exact=True), grid.locator(".timezone-control"), divider=1)
 
@@ -1405,6 +1421,11 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             page_size.select_option("16")
             below.check()
             page.get_by_label("Timezone", exact=True).fill("Melbourne")
+            date_format = page.get_by_role("combobox", name="Date format")
+            expect(date_format.locator("option")).to_have_text(
+                ["Browser default", "3 Jan 2027", "03/01/2027", "01/03/2027", "2027-01-03"]
+            )
+            date_format.select_option(label="2027-01-03")
             page.get_by_role("radiogroup", name="Time format").get_by_role("radio", name="12-hour").check()
             page.get_by_label("Country", exact=True).select_option("AU")
             about.click()
@@ -1422,6 +1443,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             assert store.get(user_id=42).appearance.app_settings_page_size == 16
             assert not store.get(user_id=42).appearance.tooltip_above_on_touch_device
             assert not store.get(user_id=42).web_chat.use_24_hour_time
+            assert store.get(user_id=42).web_chat.date_format is DateFormat.YEAR_MONTH_DAY
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-accent')") == "#22C55E"
             assert page.evaluate("document.documentElement.style.getPropertyValue('--mod-info')") == "#60A5FA"
             assert store.get(user_id=42).timestamp.style == "F"
@@ -1432,6 +1454,7 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(about_link).to_have_text("")
             expect(about_link).to_have_attribute("data-tooltip", "About")
             page.reload()
+            expect(date_format).to_have_value("year_month_day")
             expect(icon_only).to_be_checked()
             expect(settings_link).to_have_text("Settings")
             expect(about_link).to_have_attribute("data-tooltip", "About")
@@ -1442,9 +1465,11 @@ def test_browser_settings_preview_save_discard_reset_and_conflicts(settings: Set
             expect(settings_link).to_have_text("Settings")
             assert store.get(user_id=42).user_plate == ModWebUserSettings().user_plate
             page.get_by_role("button", name="Reset regional", exact=True).click()
+            expect(date_format).to_have_value("browser")
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("UTC")
             assert store.get(user_id=42).timestamp.timezone_name == "Australia/Melbourne"
             page.get_by_role("button", name="Discard changes", exact=True).click()
+            expect(date_format).to_have_value("year_month_day")
             expect(page.get_by_label("Timezone", exact=True)).to_have_value("Australia/Melbourne")
             page.get_by_label("Timezone", exact=True).fill("Not/A/Timezone")
             page.get_by_role("button", name="Save changes", exact=True).click()

@@ -114,8 +114,3 @@ export function operationLabel(action: Attempt['operation_kind']) {
 export function attemptLabel(attempt: Attempt) {
   return `${operationLabel(attempt.operation_kind)} ${attempt.state === 'running' ? 'in progress' : attempt.state}`;
 }
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
-export function timestamp(ms: number) {
-  return dateFormat.format(ms);
-}

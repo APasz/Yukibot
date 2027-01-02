@@ -1,9 +1,13 @@
 """Profile migration, account linking, admin permissions and lifecycle."""
 
 import os
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +19,7 @@ from _security import Access_Control, Power_Level
 from checks.aliases_helpers import AliasesFixture
 from checks.aliases_helpers import aliases as aliases
 from checks.browser_layout import chromium_session
-from checks.browser_server import serve_frontend
+from checks.browser_server import request_viewer, serve_frontend
 from profile_models import (
     AccessSnapshot,
     DirectoryEntry,
@@ -30,6 +34,8 @@ from profile_models import (
 from profile_store import ProfileStore
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
+    DateFormat,
+    ModWebChatSettings,
     ModWebUserSettings,
     UserSettingsConflictError,
     parse_user_settings_payload,
@@ -271,32 +277,169 @@ def test_settings_readers_see_authority_writes_and_resets(
 
 
 def test_settings_conflicts_and_reset(profiles: ProfileStore) -> None:
-    settings = ModWebUserSettings(pinned_drink_units=("AU",))
+    settings = ModWebUserSettings(
+        pinned_drink_units=("AU",),
+        web_chat=ModWebChatSettings(use_24_hour_time=False, date_format=DateFormat.MONTH_DAY_YEAR),
+    )
     assert profiles.save_preferences(PLAYER, settings, None)
     with pytest.raises(UserSettingsConflictError):
         profiles.save_preferences(PLAYER, DEFAULT_USER_SETTINGS, "stale")
+    apply(profiles, find(profiles), ProfileAction.RESET, section="web_chat")
+    assert profiles.user_preferences(PLAYER) == ModWebUserSettings(pinned_drink_units=("AU",))
     apply(profiles, find(profiles), ProfileAction.RESET, section="pinned_drink_units")
     assert not profiles.save_preferences(PLAYER, DEFAULT_USER_SETTINGS, None)
 
 
-@pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
-@pytest.mark.parametrize("width", [360, 1280])
-def test_users_browser(aliases: AliasesFixture, profiles: ProfileStore, tmp_path: Path, width: int) -> None:
-    from playwright.sync_api import expect
-
+@pytest.fixture
+def users_server(aliases: AliasesFixture, profiles: ProfileStore, tmp_path: Path) -> Iterator[str]:
     client, cache, service = aliases
     assert isinstance(client.app, FastAPI)
     assets = tmp_path / "frontend"
     client.app.include_router(create_users_router(service, frontend_root=assets))
-    profiles.observe(GAME)
-    profiles.request_link(REQUEST)
     with (
         patch.object(authority_service, "profile_store", profiles),
+        patch.object(authority_service, "check_link", profile_service.check_link),
+        patch.object(authority_service, "access", AccessSnapshot()),
+        patch.object(service._backend, "_acl", Access_Control()),
         patch.object(profile_service, "Name_Cache", return_value=cache),
+        patch.object(service, "_require_http_user", side_effect=partial(request_viewer, use_user_header=True)),
         serve_frontend(client, assets) as base,
-        chromium_session() as browser,
     ):
+        yield base
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
+@pytest.mark.parametrize("use_24_hour", [True, False])
+def test_users_activity_uses_viewer_formats(
+    users_server: str, aliases: AliasesFixture, profiles: ProfileStore, use_24_hour: bool,
+) -> None:
+    from playwright.sync_api import expect
+
+    profiles.observe(Observation(source="login", discord_id=PLAYER))
+    seen = find(profiles).last_seen
+    assert seen is not None
+    instant = datetime.fromtimestamp(seen, UTC)
+    time = instant.strftime("%H:%M") if use_24_hour else instant.strftime("%I:%M %p").lstrip("0")
+    expected = f"{instant:%Y-%m-%d}, {time}"
+    preferences = ModWebUserSettings(
+        web_chat=ModWebChatSettings(use_24_hour_time=use_24_hour, date_format=DateFormat.YEAR_MONTH_DAY)
+    )
+    _, _, service = aliases
+    with (
+        patch.object(service._backend, "user_settings_for", return_value=preferences),
+        chromium_session() as browser,
+        browser.new_page(extra_http_headers={"x-test-level": "root"}, locale="en-US", timezone_id="UTC") as page,
+    ):
+        page.goto(users_server + "/users")
+        row = page.get_by_role("button", name="Robin")
+        expect(row.locator(".seen")).to_contain_text(expected)
+        expect(page.get_by_role("button", name="Sparrow").locator(".seen")).to_have_text("—")
+        row.click()
+        expect(page.locator(".dates span").filter(has_text=expected)).to_have_count(3)
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
+@pytest.mark.parametrize(("width", "actor"), [(320, SUDO), (1280, ROOT)])
+def test_add_user_browser(users_server: str, profiles: ProfileStore, width: int, actor: int) -> None:
+    from playwright.sync_api import expect
+
+    directory = f"{users_server}/users"
+    profile_url = f"{users_server}/profile?user=123"
+    apply(profiles, find(profiles, 55), ProfileAction.BLOCK)
+    with chromium_session() as browser, browser.new_page(viewport={"width": width, "height": 900}) as page:
+        errors: list[str] = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.set_extra_http_headers({"x-test-user": str(ADMIN), "x-test-level": "admin"})
+        page.goto(directory)
+        add = page.get_by_role("button", name="Add user")
+        expect(page.get_by_role("button", name="Robin")).to_be_visible()
+        expect(add).to_have_count(0)
+        search = page.get_by_role("searchbox")
+        search.fill("Sparrow")
+        page.set_extra_http_headers({"x-test-user": str(actor), "x-test-level": find(profiles, actor).level.name})
+        page.reload()
+        expect(add).to_be_visible()
+        expect(search).to_have_value("")
+        search.fill("Robin")
+        add.click()
+        dialog = page.get_by_role("dialog", name="Add user")
+        user_id = dialog.get_by_label("Discord user ID")
+        submit = dialog.get_by_role("button", name="Open draft")
+        expect(user_id).to_be_focused()
+        expect(submit).to_be_disabled()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if screenshots := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+            page.screenshot(path=Path(screenshots) / f"users-add-{width}.png")
+        page.keyboard.press("Escape")
+        expect(add).to_be_focused()
+        add.click()
+        user_id.fill(str(1 << 63))
+        submit.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("valid positive snowflake")
+        user_id.fill(str(PLAYER))
+        submit.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("already listed")
+        user_id.fill("55")
+        submit.click()
+        expect(dialog.get_by_role("alert")).to_contain_text("blocked")
+        user_id.fill("123")
+        submit.click()
+        expect(page).to_have_url(profile_url)
+        identity = page.get_by_role("region", name="Profile identity")
+        expect(identity.get_by_text("New draft")).to_be_visible()
+        expect(identity.locator("code")).to_have_text("123")
+        expect(add).to_have_count(0)
+        page.get_by_role("button", name="Discard changes").click()
+        expect(page).to_have_url(directory)
+        expect(search).to_have_value("Robin")
+        assert 123 not in profiles.names()
+
+        add.click()
+        user_id.fill("123")
+        dialog.get_by_label("Account display name (optional)").fill("Manual Finch")
+        submit.click()
+        expect(page).to_have_url(profile_url)
+        expect(identity.get_by_text("Manual Finch", exact=True)).to_be_visible()
+        assert 123 not in profiles.names()
+        minecraft = page.get_by_role("textbox", name="Minecraft", exact=True)
+        minecraft.fill("New builder")
+        save = page.get_by_role("button", name="Save changes", exact=True)
+        page.route("**/auth/signin?*", lambda route: route.fulfill(content_type="text/html", body="<h1>Sign in</h1>"))
+        page.route("**/api/aliases/users/123", lambda route: route.fulfill(status=401, json={}), times=1)
+        save.click()
+        page.wait_for_url("**/auth/signin?*")
+        assert parse_qs(urlsplit(page.url).query)["next_path"] == ["/profile?user=123"]
+        page.goto(profile_url)
+        expect(identity.get_by_text("New draft")).to_be_visible()
+        expect(minecraft).to_have_value("New builder")
+        save.click()
+        expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
+        assert find(profiles, 123).manual
+        page.reload()
+        expect(identity.get_by_text("Manual Finch", exact=True)).to_be_visible()
+        expect(identity.get_by_text("Guest access")).to_be_visible()
+        expect(identity.get_by_text("New draft")).to_have_count(0)
+        expect(minecraft).to_have_value("New builder")
+        assert not errors
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
+@pytest.mark.parametrize("width", [360, 1280])
+def test_users_browser(users_server: str, profiles: ProfileStore, width: int) -> None:
+    from playwright.sync_api import expect
+
+    base = users_server
+    profiles.observe(GAME)
+    profiles.request_link(REQUEST)
+    robin = profiles.names()[PLAYER]
+    robin.avatar_hash = "test-avatar"
+    profiles.save_names([(PLAYER, robin)])
+    with chromium_session() as browser:
         page = browser.new_page(viewport={"width": width, "height": 860}, extra_http_headers={"x-test-level": "root"})
+        avatar = f"https://cdn.discordapp.com/avatars/{PLAYER}/test-avatar.png?size=128"
+        page.context.route(avatar, lambda route: route.fulfill(
+            content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+        ))
         errors: list[str] = []
         page.on("pageerror", lambda err: errors.append(str(err)))
         page.goto(base + "/users")
@@ -319,14 +462,48 @@ def test_users_browser(aliases: AliasesFixture, profiles: ProfileStore, tmp_path
         expect(page.locator("button.person")).to_have_count(1)
         search = page.get_by_role("searchbox")
         search.fill("Heron")
+        sort = page.get_by_role("combobox", name="Sort by")
+        sort.select_option(label="Last seen")
+        access.select_option(label="User")
+        page.reload()
+        expect(search).to_have_value("Heron")
+        expect(sort).to_have_value("Last seen")
+        expect(access).to_have_value(str(Power_Level.user.value))
+        expect(page.get_by_role("combobox", name="Profiles", exact=True)).to_have_value("Needs review")
         expect(page.get_by_role("button", name="Robin")).to_be_visible()
         search.fill("No matches")
         expect(page.get_by_text("No profiles match these filters.")).to_be_visible()
         page.get_by_role("button", name="Clear filters").click()
+        page.reload()
         expect(search).to_have_value("")
+        expect(sort).to_have_value("Last seen")
         expect(page.get_by_role("button", name="Heron")).to_be_visible()
         search.fill("Builder")
         page.get_by_role("button", name="Robin", exact=False).click()
+        with page.expect_popup() as opened:
+            page.get_by_role("link", name="Open Profile").click()
+        with opened.value as profile:
+            expect(profile).to_have_url(f"{base}/profile?user={PLAYER}")
+            identity = profile.get_by_role("region", name="Profile identity")
+            expect(identity.get_by_text("Robin", exact=True)).to_be_visible()
+            expect(identity.locator("code")).to_have_text(str(PLAYER))
+            expect(identity.get_by_text("User access", exact=True)).to_be_visible()
+            expect(identity.locator("img")).to_have_attribute("src", avatar)
+            expect(identity.get_by_role("combobox")).to_have_count(0)
+            expect(profile.get_by_role("textbox", name="Minecraft", exact=True)).to_have_value("Builder")
+            profile.set_extra_http_headers({"x-test-user": str(ADMIN), "x-test-level": "admin"})
+            profile.reload()
+            expect(identity.get_by_text("User access", exact=True)).to_be_visible()
+            expect(identity.get_by_text("Read only", exact=True)).to_be_visible()
+            expect(profile.get_by_role("textbox", name="Minecraft", exact=True)).to_be_disabled()
+            if screenshots := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
+                profile.screenshot(path=Path(screenshots) / f"profile-readonly-{width}.png")
+        preferences = page.get_by_role("combobox", name="Preferences")
+        preferences.select_option(label="Date and time")
+        expect(preferences).to_have_value("web_chat")
+        page.get_by_role("button", name="Reset settings", exact=True).click()
+        expect(page.get_by_text("Restore defaults for Date and time.", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Cancel", exact=True).click()
         note = page.get_by_role("textbox", name="Admin note")
         note.fill("Unfinished")
         review = page.get_by_role("button", name="Review link")
@@ -385,10 +562,13 @@ def test_profile_editor_includes_new_discord_ids_without_a_restart(
     cache.reload_profiles()
     profiles.observe(Observation(source="login", discord_id=123))
     headers = {"x-test-level": "root"}
-    users = client.get("/api/aliases/config", headers=headers).json()["users"]
-    ids = {user["user_id"] for user in users}
-    assert "123" in ids and "99" not in ids
-    assert client.get("/api/aliases/users/123", headers=headers).json()["user_id"] == "123"
+    with (
+        patch.object(cache, "reload_profiles", side_effect=AssertionError("Unexpected directory reload")),
+        patch.object(cache, "_rebuild_aliases", side_effect=AssertionError("Unexpected index rebuild")),
+    ):
+        assert "users" not in client.get("/api/aliases/config", headers=headers).json()
+        assert client.get("/api/aliases/users/125", headers=headers).status_code == 404
+        assert client.get("/api/aliases/users/123", headers=headers).json()["user_id"] == "123"
     profiles.change_levels(
         LevelUpdate(actor=ROOT, targets={124: Power_Level.visitor}, expected={124: Power_Level.guest})
     )
@@ -398,6 +578,27 @@ def test_profile_editor_includes_new_discord_ids_without_a_restart(
     assert client.get("/api/aliases/users/99", headers=headers).status_code == 404
     assert client.get("/api/aliases/users/125", headers=headers).status_code == 404
     assert 125 not in profiles.names()
+
+
+def test_profile_lookup_reconciles_only_the_requested_account(
+    profiles: ProfileStore, aliases: AliasesFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, cache, _ = aliases
+    monkeypatch.setattr(authority_service, "profile_store", profiles)
+    cache.reload_profiles()
+    untouched = cache.by_id[99]
+    robin = profiles.names()[PLAYER]
+    robin.account = "Wren"
+    profiles.save_names([(PLAYER, robin)])
+    headers = {"x-test-level": "root"}
+    path = f"/api/aliases/users/{PLAYER}"
+    with patch.object(profiles, "names", side_effect=AssertionError("Unexpected name snapshot")):
+        assert client.get(path, headers=headers).json()["label"] == "Wren"
+        assert "robin" not in cache.by_alias and cache.by_alias["wren"] == {PLAYER}
+        apply(profiles, find(profiles), ProfileAction.BLOCK)
+        assert client.get(path, headers=headers).status_code == 404
+        assert PLAYER not in cache.by_id and "wren" not in cache.by_alias
+        assert cache.by_id[99] is untouched
 
 
 def test_profile_save_and_review_via_authority(

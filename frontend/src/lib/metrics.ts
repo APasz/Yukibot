@@ -1,3 +1,4 @@
+import type { PortalClock } from './portal-clock';
 import type { BandwidthPhase, BandwidthTest, Probe } from './types';
 
 export interface ProbeStatistics {
@@ -106,13 +107,11 @@ export function milliseconds(value: number | null | undefined): string {
   return value === null || value === undefined ? '—' : `${Math.round(value)} ms`;
 }
 
-const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
-
 /** Older reports can contain timestamps outside the browser's date range. */
-export function sampleTime(timestamp: number | null | undefined): string {
+export function sampleTime(timestamp: number | null | undefined, clock: PortalClock): string {
   if (timestamp == null) return '—';
   try {
-    return clock.format(timestamp);
+    return clock.timeWithSeconds(timestamp);
   } catch (error) {
     if (error instanceof RangeError) return '—';
     throw error;

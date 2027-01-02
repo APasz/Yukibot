@@ -36,7 +36,7 @@
   const name = nodeName(location);
   let config = $state.raw<Config | null>(null);
   const recovery = provideRecovery(() => config?.identity.user_id ?? null);
-  const clock = $derived(config && monitorClock(config.use_24_hour_time));
+  const clock = $derived(config && monitorClock(config.identity.date_time));
   const avatar = imageSource(() => config?.avatar);
   let snapshot = $state.raw<Snapshot | null>(null);
   let connected = $state(false);

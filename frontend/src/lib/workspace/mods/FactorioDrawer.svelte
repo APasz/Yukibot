@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import { api, ApiError, errorMessage } from '../../api';
@@ -27,6 +28,7 @@
   } from './factorio';
   import ModPlan from './ModPlan.svelte';
 
+  const clock = usePortalClock();
   let {
     path,
     runtime,
@@ -53,7 +55,6 @@
 
   const controller = new AbortController();
   const { signal } = controller;
-  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
   let url = $state('');
   let archives = $state.raw<File[]>([]);
   let upload = $state.raw<Schema['NodeModUploadPreview']>();
@@ -384,7 +385,6 @@
         <b>Compatible releases</b><span>{releases.versions.length} available</span>
       </div>
       {#each releases.versions as release, i}
-        {@const released = release.released_at ? Date.parse(release.released_at) : NaN}
         <button
           class="release"
           class:picked={release.version === version}
@@ -401,8 +401,8 @@
               ><Icon name="alert" />Downgrade</span
             >
           {:else if i === 0}<span class="latest">Latest compatible</span>{/if}
-          {#if release.released_at && Number.isFinite(released)}
-            <time datetime={release.released_at}>{date.format(released)}</time>
+          {#if release.released_at && Number.isFinite(Date.parse(release.released_at))}
+            <time datetime={release.released_at}>{clock().date(release.released_at)}</time>
           {/if}
         </button>
       {:else}

@@ -9,6 +9,7 @@
   import { pause } from '../async';
   import { saveSettings } from '../user-settings-api';
   import type { SettingsSaved } from '../user-settings';
+  import { usePortalClock } from '../portal-clock';
   import DatePicker from './DatePicker.svelte';
   import Formats from './Formats.svelte';
   import {
@@ -34,13 +35,7 @@
     { id: 'relative', label: 'Duration', icon: 'timer' },
   ] as const;
   const initialDuration = '1h';
-  const dayLabel = new Intl.DateTimeFormat(undefined, {
-    timeZone: 'UTC',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
+  const clock = usePortalClock();
 
   let config = $state.raw<Configuration>();
   let profile = $derived(config?.profile);
@@ -402,7 +397,7 @@
               onselect={(day) => picker && changeWall({ day, clock: picker.clock })}
             />
             <div class="picker-controls">
-              <strong>{dayLabel.format(Date.parse(picker.day))}</strong>
+              <strong>{clock().date(picker.day)}</strong>
               {@render timeField()}
               <div class="action-group">
                 {#each [-60, -15, 15, 60] as minutes}

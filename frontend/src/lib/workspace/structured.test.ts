@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
 import { sameValue } from '../json';
+import { portalClock } from '../portal-clock';
+import { gameTimestamp } from './files';
 import {
   banMinutes,
   changeRole,
@@ -106,6 +108,18 @@ const access: PlayerAccess = {
   shape: { ...base, kind: 'object' },
   value: { revision: 'original', changes: [], confirmed: [] },
 };
+
+test('game timestamps retain server wall times and respect explicit offsets', () => {
+  const clock = portalClock({ date_format: 'year_month_day', use_24_hour_time: true }, 'en-US');
+  expect(gameTimestamp('2027-03-14 02:30:00', clock)).toBe('2027-03-14, 02:30:00');
+  expect(gameTimestamp('2027-01-03', clock)).toBe('2027-01-03');
+  expect(gameTimestamp('2027-01-03 00:16:00', clock)).toBe('2027-01-03, 00:16:00');
+  expect(gameTimestamp('2027-01-03 00:16:00 +1100', clock)).toBe(
+    clock.withSeconds('2027-01-02T13:16:00Z'),
+  );
+  expect(gameTimestamp('Unknown', clock)).toBe('Unknown');
+  expect(gameTimestamp('2027-13-03', clock)).toBe('2027-13-03');
+});
 
 test('player edits send only explicit role changes and preserve independent roles', () => {
   const banned = changeRole(access, alex, 'ban', true, { reason: 'Griefing' });

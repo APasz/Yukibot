@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import { untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from '../../Icon.svelte';
@@ -7,6 +8,7 @@
   import { types, type Schema } from './catalogue';
   import { launcher, matchingEntries, type Match } from './metadata';
 
+  const clock = usePortalClock();
   let {
     review,
     pageSize,
@@ -51,7 +53,7 @@
 <div class="overview">
   <div>
     <strong>Latest scan</strong>
-    {#if expires && !expired}<span>Review by {new Date(expires).toLocaleTimeString()}</span>{/if}
+    {#if expires && !expired}<span>Review by {clock().timeWithSeconds(expires)}</span>{/if}
   </div>
   <div class="counts">
     <strong>{exact.length} exact</strong>

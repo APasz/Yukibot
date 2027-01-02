@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { usePortalClock } from './portal-clock';
   import type { components } from '../generated/api';
   import Icon from './Icon.svelte';
   import TooltipControl from './TooltipControl.svelte';
   import type { Deployment } from './types';
 
+  const clock = usePortalClock();
   let {
     deployment,
     link,
@@ -14,12 +16,7 @@
 
   const shortRevision = $derived(deployment.revision.slice(0, 7));
   const deployedAt = $derived(
-    deployment.deployed_at
-      ? new Date(deployment.deployed_at).toLocaleString(undefined, {
-          dateStyle: 'medium',
-          timeStyle: 'long',
-        })
-      : null,
+    deployment.deployed_at ? clock().exact(deployment.deployed_at) : null,
   );
 </script>
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
   import { installTooltips } from './tooltips';
+  import { portalClock, providePortalClock } from './portal-clock';
   import { providePowerButtons } from './power-buttons';
   import { defaultPowerButtons } from '../generated/power-buttons';
   import { SvelteMap } from 'svelte/reactivity';
@@ -76,6 +77,8 @@
   const accountId = $derived(identity?.user_id ?? null);
   const center = $derived(notificationCenter ?? notificationsFor(accountId));
   provideNotificationCenter(() => center);
+  const clock = $derived(portalClock(identity?.date_time));
+  providePortalClock(() => clock);
   providePowerButtons(() => identity?.power_buttons ?? defaultPowerButtons);
   $effect(() => {
     if (liveTransfers && accountId && center.ownerId === accountId) return watchTransfers(center);

@@ -69,7 +69,7 @@ def test_target_permissions_are_enforced_on_reads_and_writes(aliases: AliasesFix
     assert configuration.status_code == 200
     assert configuration.json()["can_manage_users"] == can_manage
     can_view = Power_Level[level] >= Power_Level.admin
-    assert {user["user_id"] for user in configuration.json()["users"]} == ({"42", "7"} if can_view else {"42"})
+    assert "users" not in configuration.json()
     expected = 200 if can_manage else 403
     target = client.get("/api/aliases/users/7", headers=headers)
     assert target.status_code == (200 if can_view else 403)
@@ -90,6 +90,22 @@ def test_configuration_uses_app_display_names_and_keeps_custom_scopes(aliases: A
     actual = response.json()["scopes"]
     assert {scope["key"]: scope["label"] for scope in actual} == expected
     assert [scope["label"] for scope in actual] == sorted(expected.values(), key=str.casefold)
+
+
+def test_remote_profile_refreshes_once_on_lookup(aliases: AliasesFixture) -> None:
+    client, _, service = aliases
+    headers = {"x-test-level": "admin"}
+    with (
+        patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+        patch("profile_service.active", return_value=True),
+        patch.object(service, "_sync_name_cache_with_authority_if_remote_async", new=AsyncMock()) as sync,
+    ):
+        assert client.get("/api/aliases/config", headers=headers).status_code == 200
+        sync.assert_not_awaited()
+        assert client.get("/api/aliases/users/7", headers=headers).status_code == 200
+        sync.assert_awaited_once()
+        sync.side_effect = OSError("offline")
+        assert client.get("/api/aliases/users/7", headers=headers).status_code == 503
 
 
 def test_save_updates_all_sections_and_replays_existing_authority_mutations(aliases: AliasesFixture) -> None:
@@ -405,6 +421,36 @@ def test_cancelled_save_finishes_before_releasing_the_cache_lock(aliases: Aliase
 
 
 @pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
+def test_direct_profile_link_keeps_an_unrelated_signin_draft_available(
+    aliases: AliasesFixture, tmp_path: Path,
+) -> None:
+    from playwright.sync_api import expect
+
+    client, _, _ = aliases
+    with (
+        serve_frontend(client, tmp_path / "frontend") as base,
+        chromium_session() as browser,
+        browser.new_page(extra_http_headers={"x-test-level": "sudo"}) as page,
+    ):
+        page.goto(base + "/profile")
+        name = page.get_by_role("textbox", name="Display name", exact=True)
+        name.fill("Pending name")
+        page.route("**/api/aliases/users/42", lambda route: route.fulfill(status=401, json={}), times=1)
+        page.route("**/auth/signin?*", lambda route: route.fulfill(content_type="text/html", body="Sign in"))
+        page.get_by_role("button", name="Save changes").click()
+        page.wait_for_url("**/auth/signin?*")
+        target = base + "/profile?user=7"
+        page.goto(target)
+        identity = page.get_by_role("region", name="Profile identity")
+        expect(identity.locator("code")).to_have_text("7")
+        expect(page).to_have_url(target)
+        expect(name).to_have_value("")
+        page.get_by_role("button", name="Resume draft · Finch").click()
+        expect(identity.locator("code")).to_have_text("42")
+        expect(name).to_have_value("Pending name")
+
+
+@pytest.mark.skipif(not os.environ.get("YUKIBOT_ALIASES_BROWSER"), reason="Opt-in Chromium integration check")
 @pytest.mark.parametrize("width", [320, 360, 481, 600, 768, 1440])
 def test_browser_editor_preserves_drafts_and_saves_consistently(
     aliases: AliasesFixture, width: int, tmp_path: Path,
@@ -428,11 +474,29 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
                 value: {writeText: async (text) => {window.copiedId = text;}}
             })""")
+            identity = page.get_by_role("region", name="Profile identity")
+            discord_id = identity.locator("code")
+            toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
+            page.route("**/api/aliases/users/7", lambda route: route.fulfill(status=503), times=1)
+            page.goto(f"{base_url}/profile?user=7")
+            expect(toast).to_contain_text("HTTP 503")
+            toast.get_by_role("button", name="Retry").click()
+            expect(identity.get_by_text("Other", exact=True)).to_be_visible()
+            expect(identity.get_by_role("combobox")).to_have_count(0)
+            page.get_by_role("button", name="Copy Discord ID").click()
+            assert page.evaluate("window.copiedId") == "7"
+            cache.set_display_override(7, "Changed elsewhere")
+            page.reload()
+            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Changed elsewhere")
+            expect(identity.get_by_text("Changed elsewhere", exact=True)).to_be_visible()
             page.goto(f"{base_url}/mod-web/aliases")
+            expect(identity.get_by_text("Your profile", exact=True)).to_be_visible()
+            expect(identity.get_by_role("combobox")).to_have_count(0)
             page.get_by_role("button", name="Copy Discord ID").click()
             expect(page.get_by_text("Copied", exact=True)).to_be_attached()
             assert page.evaluate("window.copiedId") == "42"
             expect(page.locator(".directory-link")).to_have_attribute("href", "/users")
+            expect(page.get_by_text("Add user", exact=True)).to_have_count(0)
             if width <= 760:
                 assert page.locator(".alias-accounts").evaluate(
                     "node => node.getBoundingClientRect().bottom <= document.querySelector('.alias-apps').getBoundingClientRect().top"
@@ -500,25 +564,9 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.get_by_role("button", name="Add", exact=True).click()
             page.get_by_label("Remove Old name", exact=True).click()
             assert writes == [] and cache.by_id[42].nicknames == {"Old name"}
-            page.route("**/api/aliases/users/7", lambda route: route.fulfill(status=503), times=1)
-            page.get_by_label("Editing user").select_option("7")
-            toast = page.get_by_role('region', name='Notifications', exact=True).get_by_role('article')
-            expect(toast).to_contain_text("HTTP 503")
-            expect(page.get_by_label("Editing user")).to_have_value("42")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
-            page.get_by_label("Editing user").select_option("7")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("")
-            expect(page.locator('.alias-user-select option[value="42"]')).to_contain_text("Draft")
-            page.get_by_role("button", name="Copy Discord ID").click()
-            assert page.evaluate("window.copiedId") == "7"
-            page.get_by_label("Editing user").select_option("42")
+            assert not page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
             expect(page.get_by_label("Remove Draft alias")).to_be_visible()
-            cache.set_display_override(7, "Changed elsewhere")
-            page.get_by_label("Editing user").select_option("7")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Changed elsewhere")
-            page.get_by_label("Editing user").select_option("42")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
             page.get_by_role("button", name="Discard changes").click()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("")
             expect(page.get_by_label("Remove Old name")).to_be_visible()
@@ -571,17 +619,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
                 expect(toast).to_have_count(0)
                 page.get_by_role("button", name="Discard changes", exact=True).click()
                 expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
-                page.route("**/api/aliases/users/7", lambda route: route.fulfill(status=503), times=1)
-                page.get_by_label("Editing user").select_option("7")
-                expect(toast.filter(has_text="HTTP 503")).to_be_visible()
-                expect(toast.filter(has_text="pending")).to_be_visible()
-                expect(page.get_by_label("Editing user")).to_have_value("42")
                 sync.side_effect = None
-                page.get_by_label("Editing user").select_option("7")
-                expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Changed elsewhere")
-                page.get_by_label("Editing user").select_option("42")
-                expect(toast).to_have_count(1)
-                expect(toast.get_by_role("button", name="Retry", exact=True)).to_be_enabled()
                 toast.get_by_role("button", name="Retry", exact=True).click()
                 expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
                 assert sync.await_count == 2
@@ -592,10 +630,6 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             expect(problem).to_be_in_viewport()
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Stale draft")
             assert cache.get_display_override(42) == "Newer saved display"
-            page.get_by_label("Editing user").select_option("7")
-            page.get_by_label("Editing user").select_option("42")
-            conflict = toast.filter(has_text="This draft conflicts with a newer saved profile.")
-            expect(conflict).to_be_in_viewport()
             assert save_bar.evaluate("element => element.offsetHeight") == bar_height
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_disabled()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -607,62 +641,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.get_by_role("textbox", name="Display name", exact=True).fill("Saved display")
             page.get_by_role("button", name="Save changes", exact=True).click()
             expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
-            page.get_by_text("Add user", exact=True).click()
-            expect(page.get_by_label("Discord user ID", exact=True)).to_be_focused()
-            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-            if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
-                page.screenshot(path=str(Path(directory) / f"aliases-add-user-{width}.png"))
-            page.keyboard.press("Escape")
-            expect(page.get_by_label("Discord user ID", exact=True)).not_to_be_visible()
-            expect(page.get_by_text("Add user", exact=True)).to_be_focused()
-            page.get_by_text("Add user", exact=True).click()
-            page.get_by_role("heading", name="Profile").click()
-            expect(page.get_by_label("Discord user ID", exact=True)).not_to_be_visible()
-            page.get_by_text("Add user", exact=True).click()
-            page.get_by_label("Discord user ID", exact=True).fill(str(1 << 63))
-            page.get_by_role("button", name="Open draft").click()
-            expect(problem).to_contain_text("valid positive snowflake")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
-            page.get_by_label("Discord user ID", exact=True).fill("123")
-            page.get_by_label("Account display name (optional)", exact=True).fill("Manual Finch")
-            page.get_by_role("button", name="Open draft").click()
-            expect(page.get_by_label("Editing user")).to_have_value("123")
-            assert 123 not in cache.by_id
-            page.get_by_role("textbox", name="Display name", exact=True).fill("Keep this manual draft")
-            page.get_by_text("Add user", exact=True).click()
-            page.get_by_label("Discord user ID", exact=True).fill("123")
-            page.get_by_role("button", name="Open draft").click()
-            expect(problem).to_contain_text("already listed")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Keep this manual draft")
-            page.get_by_text("Add user", exact=True).click()
-            page.get_by_role("button", name="Discard changes").click()
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
-            assert 123 not in cache.by_id
-            # A queued toggle must not steal focus from a field that was already selected.
-            manual_name = page.get_by_label("Account display name (optional)", exact=True)
-            manual_name.evaluate("""async input => {
-                const panel = input.closest('details');
-                const toggled = new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }));
-                panel.open = true;
-                input.focus();
-                await toggled;
-            }""")
-            expect(manual_name).to_be_focused()
-            page.keyboard.press("Escape")
-            page.get_by_text("Add user", exact=True).click()
-            page.get_by_label("Discord user ID", exact=True).fill("123")
-            manual_name.fill("Manual Finch")
-            page.get_by_role("button", name="Open draft").click()
-            expect(page.get_by_label("Editing user")).to_have_value("123")
-            page.get_by_role("button", name="Save changes", exact=True).click()
-            expect(page.get_by_text("All changes saved", exact=True)).to_be_visible()
-            assert cache.by_id[123].is_manual
             expect(account).to_have_accessible_description("Discord · Finch Alias · Saved display")
-            assert urlsplit(page.url).query == "user=123"
-            page.reload()
-            expect(page.get_by_label("Editing user")).to_have_value("123")
-            page.get_by_label("Editing user").select_option("42")
-            expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 Path(directory).mkdir(parents=True, exist_ok=True)
@@ -672,11 +651,10 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.set_extra_http_headers({"x-test-level": "visitor"})
             page.goto(f"{base_url}/aliases?user=7")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("Saved display")
-            expect(page.get_by_label("Editing user")).to_have_count(0)
+            expect(discord_id).to_have_text("42")
             expect(page.get_by_text("Add user", exact=True)).to_have_count(0)
             if directory := os.environ.get("YUKIBOT_SCREENSHOT_DIR"):
                 page.screenshot(path=str(Path(directory) / f"aliases-visitor-{width}.png"), full_page=True)
-            assert not errors
             page.get_by_role('textbox', name='Display name', exact=True).fill('Preserved across sign-in')
             page.get_by_role('textbox', name='General aliases', exact=True).fill('Kept alias')
             page.route('**/api/aliases/users/42', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}) if route.request.method == 'PUT' else route.continue_())
@@ -689,30 +667,5 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.goto(f'{base_url}/aliases')
             expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved across sign-in')
             expect(page.get_by_role('button', name='Remove Kept alias', exact=True)).to_be_visible()
-            if width == 320:
-                page.get_by_role('button', name='Discard changes', exact=True).click()
-                page.set_extra_http_headers({'x-test-level': 'sudo'})
-                return_path = f'{base_url}/aliases?user=7'
-                page.goto(return_path)
-                page.get_by_text('Add user', exact=True).click()
-                page.get_by_label('Discord user ID', exact=True).fill('777')
-                page.get_by_role('button', name='Open draft', exact=True).click()
-                page.get_by_role('textbox', name='Display name', exact=True).fill('Preserved manual draft')
-                page.route('**/api/aliases/users/777', lambda route: route.fulfill(status=401, json={'detail': 'Session expired.'}) if route.request.method == 'PUT' else route.continue_())
-                page.get_by_role('button', name='Save changes', exact=True).click()
-                page.wait_for_url('**/auth/signin?*')
-                assert parse_qs(urlsplit(page.url).query)['next_path'] == ['/aliases?user=7']
-                page.unroute('**/api/aliases/users/777')
-                page.goto(return_path)
-                expect(page.get_by_label('Editing user')).to_have_value('777')
-                expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved manual draft')
-                page.route('**/api/aliases/users/777', lambda route: route.fulfill(status=401, json={}))
-                page.get_by_role('button', name='Save changes', exact=True).click()
-                page.wait_for_url('**/auth/signin?*')
-                page.set_extra_http_headers({'x-test-level': 'visitor'})
-                page.goto(f'{base_url}/profile')
-                expect(page.get_by_label('Editing user')).to_have_count(0)
-                expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Saved display')
-                assert page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
             assert not errors
             page.close()

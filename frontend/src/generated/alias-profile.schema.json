@@ -55,6 +55,30 @@
       "title": "Label",
       "type": "string"
     },
+    "avatar_hash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Avatar Hash"
+    },
+    "level_label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Level Label"
+    },
     "is_manual": {
       "title": "Is Manual",
       "type": "boolean"

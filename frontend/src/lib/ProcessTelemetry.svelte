@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { usePortalClock } from './portal-clock';
   import type { Recording } from './types';
   import { contextAt, observationIsStale } from './context';
   import { bytes, duration } from './metrics';
 
+  const clock = usePortalClock();
   let { recording, offset }: { recording: Recording; offset: number | null } = $props();
   const position = $derived(offset ?? recording.duration_ms);
   const context = $derived(contextAt(recording, position));
@@ -72,7 +74,7 @@
           </div>
         </dl>
         <small class="muted"
-          >PID {sample.pid ?? '—'} · {new Date(sample.captured_at_ms).toLocaleTimeString()} · +{(
+          >PID {sample.pid ?? '—'} · {clock().timeWithSeconds(sample.captured_at_ms)} · +{(
             (context?.offset_ms ?? 0) / 1000
           ).toFixed(0)}s</small
         >

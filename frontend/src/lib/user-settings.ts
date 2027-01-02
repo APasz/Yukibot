@@ -67,7 +67,7 @@ export function settingsEqual(left: UserSettings, right: UserSettings): boolean 
     samePins(left.pinned_drink_units, right.pinned_drink_units) &&
     sameUnitSettings(left.unit_converter, right.unit_converter) &&
     sameRecipeGrid(left.recipe_grid, right.recipe_grid) &&
-    left.web_chat.use_24_hour_time === right.web_chat.use_24_hour_time &&
+    sameValue(left.web_chat, right.web_chat) &&
     left.timestamp.timezone_name === right.timestamp.timezone_name &&
     left.timestamp.style === right.timestamp.style &&
     samePins(left.timestamp.starred, right.timestamp.starred) &&

@@ -1,3 +1,4 @@
+import type { PortalClock } from './portal-clock';
 import { sampleIsStale } from './context';
 import { browserDelayed, milliseconds, probeLabel, probeLatency, sampleTime } from './metrics';
 import type { PortalProbe, Probe, Recording } from './types';
@@ -37,6 +38,7 @@ export function sampleLayer(
   source: 'browser' | 'portal',
   x: Coordinate,
   y: Coordinate,
+  clock: PortalClock,
 ) {
   const previous: (Probe | PortalProbe)[] = [];
   let label: string | undefined;
@@ -68,7 +70,7 @@ export function sampleLayer(
         ) {
           point.setAttribute(
             'data-tooltip',
-            `Portal → ${series.label} · ${milliseconds(sample.latency_ms)} · ${sampleTime(sample.captured_at_ms)}`,
+            `Portal → ${series.label} · ${milliseconds(sample.latency_ms)} · ${sampleTime(sample.captured_at_ms, clock)}`,
           );
         }
       } else {

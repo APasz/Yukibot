@@ -59,7 +59,7 @@ from node_api.system_service import compact_history
 from node_auth import NodeApiScope
 from restart_state import RestartKind
 from restart_targets import RestartTarget
-from user_preferences import ModWebChatSettings, ModWebUserSettings
+from user_preferences import DateFormat, ModWebChatSettings, ModWebUserSettings
 from web_api.home_models import HomeAvailability
 from web_api.monitor_models import MonitorSnapshot, ScheduleChange
 from web_dash.remote_node_monitor import RemoteNodeMonitorSnapshot
@@ -628,7 +628,7 @@ def test_monitor_clock(
     anchor = int(datetime(2026, 1, 1, 14, 30, tzinfo=UTC).timestamp())
     schedule = replace(SCHEDULE, anchor_timestamp=anchor, next_restart_timestamp=anchor)
     settings = ModWebUserSettings(
-        web_chat=ModWebChatSettings(use_24_hour_time=use_24_hour)
+        web_chat=ModWebChatSettings(use_24_hour_time=use_24_hour, date_format=DateFormat.YEAR_MONTH_DAY)
     )
     page = browser.new_page(
         extra_http_headers={"x-test-auth": "yes"}, locale=locale, timezone_id="UTC"
@@ -657,6 +657,7 @@ def test_monitor_clock(
             assert caption.bounding_box() == reading
             page.set_viewport_size({"width": 320, "height": 800})
             page.get_by_role("tab", name="Restarts").click()
+            expect(page.locator(".schedule-status").first).to_contain_text("2026-01-01")
             hour = page.get_by_label("Anchor hour")
             minute = page.get_by_label("Anchor minute")
             period = page.get_by_label("Anchor AM or PM")

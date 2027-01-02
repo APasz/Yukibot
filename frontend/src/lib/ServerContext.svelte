@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from './portal-clock';
   import type { Recording } from './types';
   import { milliseconds, sampleTime } from './metrics';
   import {
@@ -8,6 +9,7 @@
     sampleIsStale,
     type PortalReadings,
   } from './context';
+  const clock = usePortalClock();
   let {
     recording,
     portal,
@@ -110,7 +112,10 @@
         <details class="sample-details">
           <summary>Sample times</summary>
           <small class="muted"
-            >Host {sampleTime(node?.captured_at_ms)} · Probe {sampleTime(capturedAt)}</small
+            >Host {sampleTime(node?.captured_at_ms, clock())} · Probe {sampleTime(
+              capturedAt,
+              clock(),
+            )}</small
           >
         </details>
       </article>

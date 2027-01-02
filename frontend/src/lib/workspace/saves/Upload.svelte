@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
@@ -11,7 +12,6 @@
   import { multipartUpload, previewGone, result } from '../requests';
   import {
     fullName,
-    formatModified,
     type DialogProps,
     type Destination,
     type Preview,
@@ -19,6 +19,7 @@
   } from './catalogue';
   import { canReuseTerrain, instructions, reviewImport } from './imports';
 
+  const clock = usePortalClock();
   let {
     path,
     catalogue,
@@ -151,7 +152,7 @@
     <form onsubmit={apply} data-dialog-draft="true">
       <p>
         <strong>{preview.filenames.join(' · ')}</strong><br />
-        Review before {new Date(preview.expires_at).toLocaleTimeString()}.
+        Review before {clock().timeWithSeconds(preview.expires_at)}.
       </p>
       {#if expired}
         <p class="notice warning">This preview expired. Upload the files again.</p>
@@ -227,7 +228,7 @@
               />
               <SelectionLabel text={'Replace ' + fullName(row)}>
                 <span class="muted"
-                  >{formatModified(row.modified_at)}{row.configured ? ' · Next start' : ''}</span
+                  >{clock().dateTime(row.modified_at)}{row.configured ? ' · Next start' : ''}</span
                 >
               </SelectionLabel>
             </label>

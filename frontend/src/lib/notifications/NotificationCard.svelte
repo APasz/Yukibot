@@ -26,6 +26,7 @@
 </script>
 
 <script lang="ts">
+  import { usePortalClock } from '../portal-clock';
   import type { Snippet } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import { SvelteSet } from 'svelte/reactivity';
@@ -34,9 +35,10 @@
   import { bytes } from '../metrics';
   import { messagePreview, notificationTone } from './contracts';
   import type { NotificationCenter, NotificationView } from './center';
-  import { historyDateFormat, historyTime } from './history';
+  import { historyTime } from './history';
   import { notificationMotion } from './motion';
 
+  const clock = usePortalClock();
   let {
     notification,
     center,
@@ -329,23 +331,19 @@
     {#if history}
       <details class="history-details">
         <summary
-          ><time
-            datetime={receivedAt.toISOString()}
-            data-tooltip={historyDateFormat.format(receivedAt)}
-            >{historyTime(notification.created_at_ms, now)}</time
+          ><time datetime={receivedAt.toISOString()} data-tooltip={clock().history(receivedAt)}
+            >{historyTime(notification.created_at_ms, now, clock())}</time
           ><span class="details-label">Details</span></summary
         >
         <div class="history-detail-body">
           {#if preview !== message}<p class="message">{message}</p>{/if}
           {#if data.details}<pre>{data.details}</pre>{/if}
           <p>
-            Received <time datetime={receivedAt.toISOString()}
-              >{historyDateFormat.format(receivedAt)}</time
-            >
+            Received <time datetime={receivedAt.toISOString()}>{clock().history(receivedAt)}</time>
           </p>
           {#if updatedMs !== notification.created_at_ms}<p>
               Last updated <time datetime={updatedAt.toISOString()}
-                >{historyDateFormat.format(updatedAt)}</time
+                >{clock().history(updatedAt)}</time
               >
             </p>{/if}
           {#if unavailableActions}<p>Some actions are no longer available.</p>{/if}

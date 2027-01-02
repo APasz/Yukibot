@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import Icon from '../../Icon.svelte';
   import UpdateProgress from '../../UpdateProgress.svelte';
   import type { WorkspaceSnapshot } from '../model';
@@ -7,11 +8,11 @@
     attemptLabel,
     operationLabel,
     recoveryMessage,
-    timestamp,
     type Catalogue,
     type Attempt,
   } from './model';
 
+  const clock = usePortalClock();
   let {
     data,
     attempt,
@@ -54,7 +55,7 @@
   <details bind:open={expanded}>
     <summary>
       <Icon name="history" /><span class="muted">Last attempt</span>{@render headline()}
-      {#if when}<time>{timestamp(when)}</time>{/if}<Icon name="chevron-down" />
+      {#if when}<time>{clock().compact(when)}</time>{/if}<Icon name="chevron-down" />
     </summary>
     {#if attempt.target_branch_id}<div class="message">
         <Icon name="branch" />{attempt.target_branch_id}
@@ -78,7 +79,7 @@
     {:else if data.info.recovery_required}
       <p class="warning">{recoveryMessage}</p>
     {:else if when}
-      <time>Finished {timestamp(when)}</time>
+      <time>Finished {clock().compact(when)}</time>
     {/if}
   </section>
   {#if attempt.state === 'succeeded' && (attempt.previous_version || attempt.resulting_version)}

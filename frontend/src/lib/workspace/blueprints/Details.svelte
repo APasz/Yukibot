@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import Icon from '../../Icon.svelte';
   import Dialog from '../../Dialog.svelte';
-  import { formatModified } from '../files';
   import Artwork from './Artwork.svelte';
   import FileLine from './FileLine.svelte';
   import { deletion, uploader, type Blueprint, type Part, type Selection } from './catalogue';
 
+  const clock = usePortalClock();
   let {
     row,
     blocked,
@@ -30,7 +31,7 @@
   <div>
     <small>Shared blueprint</small>
     <h3>{row.title}</h3>
-    <time datetime={row.modified_at}>{formatModified(row.modified)}</time>
+    <time datetime={row.modified_at}>{clock().dateTime(row.modified)}</time>
   </div>
 </div>
 <FileLine

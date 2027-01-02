@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { gameTimestamp } from './files';
+  import { usePortalClock } from '../portal-clock';
   import { onDestroy, tick } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import Icon from '../Icon.svelte';
@@ -29,6 +31,7 @@
     type Role,
   } from './player-access';
 
+  const clock = usePortalClock();
   let {
     field,
     path,
@@ -286,10 +289,11 @@
             <div class="ban">
               <strong>{player.ban.reason || 'No reason given'}</strong>
               {#if player.ban.source}<span>By {player.ban.source}</span>{/if}
-              {#if player.ban.created}<span>On {player.ban.created}</span>{/if}
+              {#if player.ban.created}<span>On {gameTimestamp(player.ban.created, clock())}</span
+                >{/if}
               <span
                 >{player.ban.expires && player.ban.expires !== 'forever'
-                  ? 'Expires ' + player.ban.expires
+                  ? 'Expires ' + gameTimestamp(player.ban.expires, clock())
                   : 'Permanent'}</span
               >
             </div>

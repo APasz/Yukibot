@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../portal-clock';
   import { SvelteSet } from 'svelte/reactivity';
   import type { components } from '../../generated/api';
   import { api } from '../api';
@@ -11,12 +12,12 @@
   import ConsoleSearch from './ConsoleSearch.svelte';
   import { logsPath, workspaceUrl, type InstancePath } from './api';
 
+  const clock = usePortalClock();
   type LogInfo = components['schemas']['LogInfo'];
   type LogGroup = { current: LogInfo[]; history: LogInfo[] };
 
   let { path, close }: { path: InstancePath; close: () => void } = $props();
   const base = $derived(workspaceUrl(path) + '/logs');
-  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const selected = new SvelteSet<string>();
   const openHistory = new SvelteSet<LogInfo['source']>();
   let search = $state('');
@@ -98,7 +99,7 @@
       <SelectionLabel text={file.name}>
         <span class="metadata">
           {#if file.active}<span class="active">Active</span>{/if}
-          {bytes(file.size)} · {date.format(file.modified * 1000)}
+          {bytes(file.size)} · {clock().dateTime(file.modified * 1000)}
         </span>
       </SelectionLabel>
     </label>

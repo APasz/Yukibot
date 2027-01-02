@@ -2786,8 +2786,6 @@ export interface components {
             can_manage_users: boolean;
             /** Scopes */
             scopes: components["schemas"]["AliasScope"][];
-            /** Users */
-            users: components["schemas"]["AliasUserOption"][];
         };
         /** AliasProfile */
         AliasProfile: {
@@ -2795,6 +2793,10 @@ export interface components {
             user_id: string;
             /** Label */
             label: string;
+            /** Avatar Hash */
+            avatar_hash?: string | null;
+            /** Level Label */
+            level_label?: string | null;
             /** Is Manual */
             is_manual: boolean;
             values: components["schemas"]["AliasValues"];
@@ -2838,13 +2840,6 @@ export interface components {
         AliasScope: {
             /** Key */
             key: string;
-            /** Label */
-            label: string;
-        };
-        /** AliasUserOption */
-        AliasUserOption: {
-            /** User Id */
-            user_id: string;
             /** Label */
             label: string;
         };
@@ -3359,6 +3354,13 @@ export interface components {
              *     }
              */
             power_buttons: components["schemas"]["PowerButtonSettings-Output"];
+            /**
+             * @default {
+             *       "use_24_hour_time": true,
+             *       "date_format": "browser"
+             *     }
+             */
+            date_time: components["schemas"]["ModWebChatSettings-Output"];
             /**
              * Css Variables
              * @default {}
@@ -3971,10 +3973,7 @@ export interface components {
             total: string;
             /** Adjusted */
             adjusted: boolean;
-            /** Stamp */
-            stamp: string;
-            /** Summary */
-            summary: string;
+            rate: components["schemas"]["CurrencyRateSource"] | null;
             /** Needs Backup */
             needs_backup: boolean;
             /** Rows */
@@ -4006,11 +4005,30 @@ export interface components {
             /** Symbol */
             symbol: string;
         };
+        /** CurrencyQuote */
+        CurrencyQuote: {
+            /** Amount */
+            amount: string;
+            rate: components["schemas"]["CurrencyRateSource"] | null;
+        };
         /** CurrencyQuoteRequest */
         CurrencyQuoteRequest: {
             source: components["schemas"]["Currency"];
             amount: string;
             target: components["schemas"]["Currency"];
+        };
+        /**
+         * CurrencyRateProvider
+         * @enum {string}
+         */
+        CurrencyRateProvider: "ECB" | "Frankfurter" | "exchangerate.host";
+        /** CurrencyRateSource */
+        CurrencyRateSource: {
+            provider: components["schemas"]["CurrencyRateProvider"];
+            /** As Of */
+            as_of: string | null;
+            /** Stale Days */
+            stale_days: number | null;
         };
         /** CurrencyRequest */
         CurrencyRequest: {
@@ -4032,6 +4050,11 @@ export interface components {
             /** File Id */
             file_id: number;
         };
+        /**
+         * DateFormat
+         * @enum {string}
+         */
+        DateFormat: "browser" | "day_month_name_year" | "day_month_year" | "month_day_year" | "year_month_day";
         DelayThreshold: number;
         /** DelayedProbe */
         DelayedProbe: {
@@ -6466,7 +6489,7 @@ export interface components {
         };
         /**
          * ModWebChatSettings
-         * @description Stored web-chat and timestamp display choices.
+         * @description Portal date and time preferences, stored under the original web_chat key.
          */
         "ModWebChatSettings-Input": {
             /**
@@ -6474,10 +6497,12 @@ export interface components {
              * @default true
              */
             use_24_hour_time: boolean;
+            /** @default browser */
+            date_format: components["schemas"]["DateFormat"];
         };
         /**
          * ModWebChatSettings
-         * @description Stored web-chat and timestamp display choices.
+         * @description Portal date and time preferences, stored under the original web_chat key.
          */
         "ModWebChatSettings-Output": {
             /**
@@ -6485,6 +6510,8 @@ export interface components {
              * @default true
              */
             use_24_hour_time: boolean;
+            /** @default browser */
+            date_format: components["schemas"]["DateFormat"];
         };
         /**
          * ModWebColorScheme
@@ -6603,7 +6630,8 @@ export interface components {
             appearance: components["schemas"]["ModWebAppearanceSettings-Input"];
             /**
              * @default {
-             *       "use_24_hour_time": true
+             *       "use_24_hour_time": true,
+             *       "date_format": "browser"
              *     }
              */
             web_chat: components["schemas"]["ModWebChatSettings-Input"];
@@ -6677,7 +6705,8 @@ export interface components {
             appearance: components["schemas"]["ModWebAppearanceSettings-Output"];
             /**
              * @default {
-             *       "use_24_hour_time": true
+             *       "use_24_hour_time": true,
+             *       "date_format": "browser"
              *     }
              */
             web_chat: components["schemas"]["ModWebChatSettings-Output"];
@@ -11782,7 +11811,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string;
+                    "application/json": components["schemas"]["CurrencyQuote"];
                 };
             };
             /** @description Validation Error */

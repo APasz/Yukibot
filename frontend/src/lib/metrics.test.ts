@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultClock } from './portal-clock';
 import {
   bandwidthSpeedGuide,
   bandwidthStatistics,
@@ -14,9 +15,9 @@ const base = { target_id: 'erin', hidden: false, browser_delay_ms: 0 };
 
 describe('diagnostic statistics', () => {
   it('handles absent and out-of-range sample times in older reports', () => {
-    expect(sampleTime(undefined)).toBe('—');
-    expect(sampleTime(Number.MAX_SAFE_INTEGER)).toBe('—');
-    expect(sampleTime(0)).not.toBe('—');
+    expect(sampleTime(undefined, defaultClock)).toBe('—');
+    expect(sampleTime(Number.MAX_SAFE_INTEGER, defaultClock)).toBe('—');
+    expect(sampleTime(0, defaultClock)).not.toBe('—');
   });
 
   it.each([

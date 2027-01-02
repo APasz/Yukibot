@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation, localcontext
-from enum import StrEnum
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo
@@ -24,7 +23,7 @@ from _async_utils import create_deferred_task, run_blocking, run_blocking_owned,
 from _authority import AuthorityClient, read_json_object, response_data, write_json_object
 from _errors import require_type
 from _json_data import is_dict
-from currency_definitions import Currency
+from currency_definitions import Currency, CurrencyRateProvider as CurrencyRateProvider
 
 log = logging.getLogger(__name__)
 REFERENCE_RATES_PATH = "/authority/currency/reference"
@@ -38,12 +37,6 @@ _AUTHORITY_RETRY_INTERVAL = timedelta(hours=1)
 STALE_AFTER = timedelta(days=7)
 _RATE_DIGITS = 32
 _ONE = Decimal(1)
-
-
-class CurrencyRateProvider(StrEnum):
-    ECB = "ECB"
-    FRANKFURTER = "Frankfurter"
-    EXCHANGE_RATE_HOST = "exchangerate.host"
 
 
 def validate_rate(value: Decimal) -> None:

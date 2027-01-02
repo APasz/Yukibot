@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import { onDestroy, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { api } from '../../api';
@@ -10,6 +11,7 @@
   import { previewGone, result } from '../requests';
   import { discardUpload, releaseUpload, uploadMods, type Run } from './requests';
 
+  const clock = usePortalClock();
   let { path, catalogue, run }: { path: InstancePath; catalogue: Catalogue; run: Run } = $props();
   const inspect = untrack(() => catalogue.inspect_uploads);
   let disposed = false;
@@ -64,8 +66,8 @@
 {#if preview}
   {@const staged = preview}
   <p data-dialog-draft="true">
-    Review components before {new Date(staged.expires_at).toLocaleTimeString()}. New mods and
-    version changes are preselected. Installing replaces the selected existing mods.
+    Review components before {clock().timeWithSeconds(staged.expires_at)}. New mods and version
+    changes are preselected. Installing replaces the selected existing mods.
   </p>
   {#each staged.components as part (part.name)}
     <label class="selection-row">

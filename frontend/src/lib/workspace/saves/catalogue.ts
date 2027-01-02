@@ -4,7 +4,7 @@ import type { IconName } from '../../Icon.svelte';
 import { sameValue } from '../../json';
 import { workspaceUrl, type InstancePath } from '../api';
 import { quantity } from '../files';
-export { formatModified, quantity } from '../files';
+export { quantity } from '../files';
 
 type Schema = components['schemas'];
 export type Catalogue = Schema['SaveCatalogue'];

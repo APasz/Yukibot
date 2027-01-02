@@ -3,6 +3,7 @@
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { redirectToSignIn } from './lib/signin';
+  import { portalClock } from './lib/portal-clock';
   import AppShell from './lib/AppShell.svelte';
   import Timeline from './lib/Timeline.svelte';
   import ProbeSummary from './lib/ProbeSummary.svelte';
@@ -112,6 +113,7 @@
   const targetLabels = $derived(
     new Map(recordingTargets?.map((target) => [target.id, target.label])),
   );
+  const clock = $derived(portalClock(configuration?.identity.date_time));
   const owned = $derived(owner === null || owner.user_id === configuration?.identity.user_id);
   const selectedApp = $derived(apps?.apps.find((app) => appKey(app) === selectedAppKey) ?? null);
   const appListNote = $derived(
@@ -794,9 +796,9 @@
               </div>
             </div>
             <p class="section-description">
-              {owner?.display_name ?? configuration.identity.display_name} · {new Date(
+              {owner?.display_name ?? configuration.identity.display_name} · {clock.withSeconds(
                 recording.started_at_ms,
-              ).toLocaleString()}
+              )}
             </p>
             {#if recording.markers.length}<div class="event-list">
                 {#each recording.markers as marker}<button
@@ -956,7 +958,7 @@
                     <h3>{report.title}</h3>
                     <p class="muted">
                       {#if configuration.identity.is_admin}{report.owner_name} ·
-                      {/if}{new Date(report.started_at_ms).toLocaleString()}
+                      {/if}{clock.withSeconds(report.started_at_ms)}
                     </p>
                   </div>
                   <dl class="report-stats">

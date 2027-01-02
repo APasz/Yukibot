@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { gameTimestamp } from '../files';
+  import { usePortalClock } from '../../portal-clock';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { api, errorMessage } from '../../api';
   import Dialog from '../../Dialog.svelte';
@@ -8,6 +10,7 @@
   import { result, singleUpload } from '../requests';
   import { binaryName, type ModSettings } from './catalogue';
 
+  const clock = usePortalClock();
   let {
     path,
     data,
@@ -73,7 +76,7 @@
       ? (data.size_text ?? bytes(data.size_bytes))
       : 'Using default mod settings'}
   </p>
-  {#if data.modified_at}<p class="muted">{data.modified_at}</p>{/if}
+  {#if data.modified_at}<p class="muted">{gameTimestamp(data.modified_at, clock())}</p>{/if}
   <div class="action-group">
     {#if data.file_exists}<a href={workspaceUrl(path) + '/configs/mod-settings/download'} download
         ><Icon name="download" />Download</a

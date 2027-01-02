@@ -111,6 +111,7 @@ class ModWebNetworkMixin(ModWebServiceSupport):
             pinned_utilities=links.pinned_utilities(plate.pins),
             tooltip_above_on_touch_device=settings.appearance.tooltip_above_on_touch_device,
             power_buttons=settings.appearance.power_buttons,
+            date_time=settings.web_chat,
             css_variables=appearance_css_variables(settings.appearance),
         )
 

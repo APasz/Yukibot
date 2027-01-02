@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import { SvelteSet } from 'svelte/reactivity';
   import Icon from '../../Icon.svelte';
   import { bytes } from '../../metrics';
-  import { formatModified, quantity } from '../files';
+  import { gameTimestamp, quantity } from '../files';
   import type { InstancePath } from '../api';
   import ConsoleSearch from '../ConsoleSearch.svelte';
   import {
@@ -19,6 +20,7 @@
   } from './catalogue';
   import FileIcon from './FileIcon.svelte';
 
+  const clock = usePortalClock();
   let {
     path,
     roots,
@@ -65,13 +67,6 @@
   );
   const count = $derived(view.count + Number(!!showBinary));
   const total = $derived(files.length + Number(!!modSettings));
-  const formatDate = new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-
   $effect(() => {
     void query;
     void source;
@@ -213,8 +208,8 @@
             <td class="date"
               >{#if entry}<time
                   datetime={entry.modified_at}
-                  data-tooltip={formatModified(entry.modified_at)}
-                  >{formatDate.format(Date.parse(entry.modified_at))}</time
+                  data-tooltip={clock().withSeconds(entry.modified_at)}
+                  >{clock().compact(entry.modified_at)}</time
                 >{:else}—{/if}</td
             >
             <td class="status">
@@ -259,7 +254,7 @@
             ></td
           >
           <td class="size">{bytes(modSettings.size_bytes)}</td><td class="date"
-            >{modSettings.modified_at ?? '—'}</td
+            >{modSettings.modified_at ? gameTimestamp(modSettings.modified_at, clock()) : '—'}</td
           >
           <td class="status">{modSettings.file_exists ? 'Binary' : 'Defaults'}</td><td class="end"
             ><Icon name="right" /></td

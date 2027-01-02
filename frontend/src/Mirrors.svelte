@@ -2,6 +2,7 @@
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import { portalClock } from './lib/portal-clock';
   import AppShell from './lib/AppShell.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon, { type IconName } from './lib/Icon.svelte';
@@ -79,6 +80,7 @@
   let pollRunning = false;
   let pollFailures = 0;
   const projects = $derived(configuration?.projects ?? []);
+  const clock = $derived(portalClock(configuration?.identity.date_time));
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
   const feedback = retryNotices(() => notifications, 'mirrors');
 
@@ -670,7 +672,7 @@
     <dt>{label}</dt>
     <dd>
       {#if timestamp}
-        {@const time = mirrorTimestamp(timestamp)}
+        {@const time = mirrorTimestamp(timestamp, clock)}
         <time datetime={timestamp} data-tooltip={time.title}>{time.text}</time>
       {:else}<span class="muted">{unavailable}</span>{/if}
       {@render action?.()}

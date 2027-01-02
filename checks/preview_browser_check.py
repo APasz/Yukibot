@@ -142,7 +142,7 @@ def test_all_notice_scenarios_reset_and_never_call_live_apis(
         expect(page_picker).to_be_visible()
         pages: list[str] = page_picker.locator("option").evaluate_all("options => options.map(option => option.value)")
         toast_messages = {
-            "aliases-fallback": "The requested user is unavailable. Showing your profile.",
+            "aliases-fallback": "User unavailable. Showing your profile.",
             "mirrors-saved": "Mirror published.",
             "mirrors-copy": "Copied.",
         }
@@ -217,10 +217,12 @@ def test_unavailable_alias_user_falls_back_with_a_toast(
         page.route("**/aliases?user=999", lambda route: route.fulfill(path=FRONTEND_DIST / "index.html", content_type="text/html"))
         page.route("**/api/aliases/**", alias_api)
         page.goto(base_url + "/aliases?user=999")
-        expect(page.get_by_role("combobox", name="Editing user")).to_have_value("42")
-        expect(page.get_by_role("form", name="Alias profile")).to_be_visible()
+        identity = page.get_by_role("region", name="Profile identity")
+        expect(identity.get_by_text("Your profile", exact=True)).to_be_visible()
+        expect(identity.locator("code")).to_have_text("42")
+        expect(page.get_by_role("form", name="Profile details")).to_be_visible()
         toast = page.get_by_role("region", name="Notifications", exact=True).get_by_role("article")
-        expect(toast).to_contain_text("The requested user is unavailable. Showing your profile.")
+        expect(toast).to_contain_text("User unavailable. Showing your profile.")
         expect(toast).to_have_attribute("data-tone", "warning")
         expect(page.locator(".notice")).to_have_count(0)
         expect(page).to_have_url(base_url + "/aliases")

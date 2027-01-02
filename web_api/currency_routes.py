@@ -1,6 +1,7 @@
 """Guest currency comparisons and explicitly requested, quota-limited pair quotes."""
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
@@ -9,7 +10,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 
 from _async_utils import run_blocking
 from currency_amounts import MAX_CURRENCY_EXPRESSION_LENGTH, CurrencyAmount, format_currency_amount, parse_currency_amount
-from currency_definitions import CURRENCY_DEFINITIONS, Currency, default_currency
+from currency_definitions import CURRENCY_DEFINITIONS, Currency, CurrencyRateProvider, default_currency
 
 from .browser import CURRENCY_PREFIX, BrowserFormRoute, ProfileUtilityBackend, calculation_access
 from .user_settings_models import UserSettingsProfile
@@ -56,11 +57,30 @@ class CurrencyRow:
 
 
 @dataclass(frozen=True, slots=True)
+class CurrencyRateSource:
+    provider: CurrencyRateProvider
+    as_of: date | None
+    stale_days: int | None
+
+    @classmethod
+    def from_batch(cls, batch: CurrencyConversionBatch) -> CurrencyRateSource | None:
+        if batch.provider is None:
+            return None
+        days = batch.age.days if batch.is_stale and batch.age is not None else None
+        return cls(batch.provider, batch.as_of, days)
+
+
+@dataclass(frozen=True, slots=True)
+class CurrencyQuote:
+    amount: str
+    rate: CurrencyRateSource | None
+
+
+@dataclass(frozen=True, slots=True)
 class CurrencyComparison:
     total: str
     adjusted: bool
-    stamp: str
-    summary: str
+    rate: CurrencyRateSource | None
     needs_backup: bool
     rows: tuple[CurrencyRow, ...]
 
@@ -82,18 +102,13 @@ def _comparison(source: Currency, parsed: CurrencyAmount, batch: CurrencyConvers
     total = format_currency_amount(parsed.amount)
     adjusted = parsed.expression is not None
     if batch is None:
-        return CurrencyComparison(
-            total=total, adjusted=adjusted, stamp="No rates", summary="Reference rates are unavailable.",
-            needs_backup=True, rows=(),
-        )
+        return CurrencyComparison(total=total, adjusted=adjusted, rate=None, needs_backup=True, rows=())
     if batch.provider is None or batch.as_of is None or batch.age is None:
         raise ValueError("A currency comparison requires dated reference rates.")
-    date_label = f"{batch.age.days} days old" if batch.is_stale else f"{batch.as_of.day} {batch.as_of:%b}"
     return CurrencyComparison(
         total=total,
         adjusted=adjusted,
-        stamp=f"{batch.provider.value} · {date_label}",
-        summary=batch.summary,
+        rate=CurrencyRateSource.from_batch(batch),
         needs_backup=batch.is_stale,
         rows=tuple(
             CurrencyRow(code, f"{converted / parsed.amount:,.6f}", format_currency_amount(converted))
@@ -139,7 +154,7 @@ def create_currency_router(backend: ProfileUtilityBackend | None = None) -> APIR
         return _comparison(payload.source, payload.amount, batch)
 
     @router.post("/quote", operation_id="currency_backup_quote", dependencies=access)
-    async def quote(payload: CurrencyQuoteRequest) -> str:
+    async def quote(payload: CurrencyQuoteRequest) -> CurrencyQuote:
         from currency_conversion import convert_currency
 
         try:
@@ -152,6 +167,8 @@ def create_currency_router(backend: ProfileUtilityBackend | None = None) -> APIR
             raise HTTPException(503, str(error)) from error
         if batch is None:
             raise HTTPException(503, "No backup rate is available.")
-        return f"{format_currency_amount(batch.amounts[payload.target])} {payload.target} · {batch.summary}"
+        return CurrencyQuote(
+            amount=format_currency_amount(batch.amounts[payload.target]), rate=CurrencyRateSource.from_batch(batch),
+        )
 
     return router

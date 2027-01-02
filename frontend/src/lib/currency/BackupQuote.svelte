@@ -3,7 +3,14 @@
   import { onDestroy } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api, errorMessage, readSignal, validatedData } from '../api';
-  import type { Configuration, Currency, CurrencyRequest, QuoteRequest } from './model';
+  import { usePortalClock } from '../portal-clock';
+  import {
+    rateLabels,
+    type Configuration,
+    type Currency,
+    type CurrencyRequest,
+    type QuoteRequest,
+  } from './model';
 
   let {
     config,
@@ -19,6 +26,7 @@
     disabled: boolean;
   } = $props();
 
+  const clock = usePortalClock();
   const source = $derived(request.source);
   const targets = $derived(config.currencies.filter((item) => item.code !== source));
   let pending = $state(false);
@@ -33,13 +41,14 @@
     pending = true;
     receipt = undefined;
     try {
-      const message = validatedData(
+      const { amount, rate } = validatedData(
         await api.POST('/api/currency/quote', {
           body: input,
           signal: readSignal(lifetime.signal, 45000),
         }),
       );
-      receipt = { input, message, failed: false };
+      const detail = rate ? rateLabels(rate, clock()).summary : 'No exchange required.';
+      receipt = { input, message: `${amount} ${input.target} · ${detail}`, failed: false };
     } catch (error) {
       if (!lifetime.signal.aborted) receipt = { input, message: errorMessage(error), failed: true };
     } finally {

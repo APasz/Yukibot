@@ -18,6 +18,7 @@ from checks.browser_server import portal_service, serve_frontend, stub_frontend
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppEntry
 from node_api.system import NodeSystemSummary
+from user_preferences import DEFAULT_USER_SETTINGS, ModWebUserSettings
 from web_api.browser import BrowserIdentity
 from web_api.home_routes import create_home_router
 from web_api.monitor_routes import create_monitor_router
@@ -105,6 +106,11 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
                 raise HTTPException(401, "Sign in required.")
             return ModWebUser(42, "Finch", None, None)
 
+        def identity(user: ModWebUser, *, settings: ModWebUserSettings = DEFAULT_USER_SETTINGS) -> BrowserIdentity:
+            return BrowserIdentity(
+                user_id=str(user.discord_id), display_name="Finch", is_admin=True, date_time=settings.web_chat,
+            )
+
         application = FastAPI()
         application.include_router(create_home_router(service, frontend_root=assets))
         application.include_router(create_monitor_router(service, frontend_root=assets))
@@ -118,11 +124,7 @@ def home(tmp_path: Path) -> Iterator[tuple[TestClient, ModWebService]]:
             patch.object(service._node_api, "portal_node_latency_probes_async", return_value={}),
             patch.object(service, "_user_has_level", return_value=True),
             patch.object(service, "_user_level", return_value=Power_Level.admin),
-            patch.object(
-                service,
-                "browser_identity_for",
-                return_value=BrowserIdentity(user_id="42", display_name="Finch", is_admin=True),
-            ),
+            patch.object(service, "browser_identity_for", side_effect=identity),
             TestClient(application) as client,
         ):
             yield client, service

@@ -128,18 +128,6 @@ def _check_extra_links(db: sqlite3.Connection, added: set[LinkedID]) -> None:
             raise ValueError("This account is unavailable.")
 
 
-def _labels(names: UserNames) -> list[str]:
-    values = [
-        names.display_overrides.value,
-        names.global_name,
-        names.account,
-        *names.guild_names.values(),
-        *sorted(names.nicknames),
-        *(alias for alias, _ in names.games.values()),
-    ]
-    return list(dict.fromkeys(value for value in values if value))
-
-
 def _audit(db: sqlite3.Connection, profile: int, actor: int | None, description: str) -> None:
     db.execute(
         "INSERT INTO history(profile,time,actor,description) VALUES(?,unixepoch(),?,?)",
@@ -350,10 +338,16 @@ class ProfileStore:
                     ),
                 )
 
-    def discord_ids(self) -> set[int]:
+    def profile_names(self, discord_id: int) -> UserNames | None:
+        """Read one visible profile without creating an entry for an unknown ID."""
         with self.transaction() as db:
-            rows = cast(Iterable[tuple[str]], db.execute(f"SELECT discord FROM profiles WHERE {_VISIBLE_NAMES}"))
-            return {int(uid) for (uid,) in rows}
+            row = cast(
+                tuple[str] | None,
+                db.execute(
+                    f"SELECT names FROM profiles WHERE discord=? AND {_VISIBLE_NAMES}", (str(discord_id),)
+                ).fetchone(),
+            )
+        return UserNames.model_validate_json(row[0]) if row else None
 
     def name_snapshot(self) -> dict[str, object]:
         """Include accounts created by grants or logins before a Discord cache refresh."""
@@ -387,8 +381,8 @@ class ProfileStore:
                 data = _names_json(entry)
                 if data == row.names:
                     continue
-                before = ", ".join(_labels(old)) or "—"
-                after = ", ".join(_labels(entry)) or "—"
+                before = ", ".join(old.labels()) or "—"
+                after = ", ".join(entry.labels()) or "—"
                 if before != after:
                     _audit(db, row.id, actor, f"Names changed from {before} to {after}.")
                 if old.platform_ids != entry.platform_ids or old.games != entry.games:
@@ -591,7 +585,7 @@ class ProfileStore:
             rows = db.execute(f"SELECT {_DIRECTORY_COLUMNS} FROM profiles ORDER BY id")
             for row in map(_ProfileRow._make, rows):
                 names = UserNames.model_validate_json(row.names)
-                labels = _labels(names)
+                labels = names.labels()
                 users.append(
                     DirectoryEntry(
                         profile_id=row.id,

@@ -1,6 +1,13 @@
+import { defaultDateTime } from '../generated/date-time';
 import { defaultPowerButtons } from '../generated/power-buttons';
 import type { components } from '../generated/api';
-import { aliasDraft, type AliasConfiguration, type AliasDraft, type AliasNotice } from './aliases';
+import {
+  aliasDraft,
+  profileMessages,
+  type AliasConfiguration,
+  type AliasDraft,
+  type AliasNotice,
+} from './aliases';
 import type {
   InstallAvailability,
   InstallJob,
@@ -137,6 +144,7 @@ const identity: Identity = {
   pinned_utilities: [],
   tooltip_above_on_touch_device: true,
   power_buttons: { ...defaultPowerButtons },
+  date_time: { ...defaultDateTime },
   css_variables: {},
   level_label: 'Sudo',
   level_tone: 'purple',
@@ -170,7 +178,6 @@ const network: Configuration = {
 const aliases: AliasConfiguration = {
   identity,
   can_manage_users: true,
-  users: [{ user_id: identity.user_id, label: identity.display_name }],
   scopes: [{ key: 'minecraft', label: 'Minecraft' }],
 };
 const aliasProfile: AliasDraft['profile'] = {
@@ -260,7 +267,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     state: {
       configuration: aliases,
       draft: { ...aliasDraft(aliasProfile), conflicted: true },
-      notice: { tone: 'warning', text: 'This draft conflicts with a newer saved profile.' },
+      notice: { tone: 'warning', text: profileMessages.conflict },
     },
   },
   {
@@ -286,7 +293,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
     state: {
       configuration: aliases,
       draft: { ...aliasDraft(aliasProfile), newAlias: 'Preview' },
-      notice: { tone: 'error', text: 'That general alias is already in this draft.' },
+      notice: { tone: 'error', text: profileMessages.duplicate },
     },
   },
   {
@@ -299,7 +306,7 @@ export const noticeScenarios: readonly NoticeScenario[] = [
       draft: aliasDraft(aliasProfile),
       notification: {
         tone: 'warning',
-        message: 'The requested user is unavailable. Showing your profile.',
+        message: profileMessages.unavailable,
       },
     },
   },

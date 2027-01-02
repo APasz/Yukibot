@@ -25,7 +25,15 @@ for (const [file, name, schema, values] of [
   );
 }
 
-const { PowerButtonStyle, BrowserIdentity } = components.schemas;
+const { PowerButtonStyle, BrowserIdentity, DateFormat } = components.schemas;
+await writeFile(
+  new URL('date-time.ts', generated),
+  `// Generated from the account date and time preferences.
+export const dateFormats = ${JSON.stringify(DateFormat.enum)} as const;
+export const defaultDateTime = ${JSON.stringify(BrowserIdentity.properties.date_time.default)} as const;
+`,
+);
+
 await writeFile(
   new URL('power-buttons.ts', generated),
   `// Generated from the account power button preferences.

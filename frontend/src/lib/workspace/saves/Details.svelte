@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ToggleRail from '../../ToggleRail.svelte';
   import Dialog from '../../Dialog.svelte';
   import Icon from '../../Icon.svelte';
@@ -9,7 +10,6 @@
     displayName,
     downloadUrl,
     fullName,
-    formatModified,
     rowType,
     totalSize,
     type DialogProps,
@@ -18,6 +18,7 @@
   } from './catalogue';
   import Targets from './Targets.svelte';
 
+  const clock = usePortalClock();
   let {
     path,
     catalogue,
@@ -75,7 +76,7 @@
           : ''}
       </p>
       <p class="muted">
-        {formatModified(row.modified_at)}{#if row.size_bytes !== null}
+        {clock().dateTime(row.modified_at)}{#if row.size_bytes !== null}
           · {bytes(row.size_bytes)}{/if}
       </p>
     {/if}
@@ -107,7 +108,7 @@
       <h3>{row.kind === 'terrain' ? row.world : displayName(row)}</h3>
     </div>
     <div class="facts">
-      <div>Modified<strong>{formatModified(row.modified_at)}</strong></div>
+      <div>Modified<strong>{clock().dateTime(row.modified_at)}</strong></div>
       {#if size !== null}
         <div>
           {terrain ? 'Total before compression' : 'Size'}<strong aria-live="polite"

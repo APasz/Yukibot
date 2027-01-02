@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import { defaultDateTime } from '../../generated/date-time';
 import {
   appendSample,
   logEvent,
@@ -180,8 +181,8 @@ describe('Monitoring', () => {
     expect(metricWarning({ ...snapshot, hardware: null }, defaults, metrics[0])).toBeNull();
   });
   it('respects the chosen hour cycle, including noon and midnight', () => {
-    const clock12 = monitorClock(false, 'en-GB');
-    const clock24 = monitorClock(true, 'en-US');
+    const clock12 = monitorClock({ ...defaultDateTime, use_24_hour_time: false }, 'en-GB');
+    const clock24 = monitorClock(defaultDateTime, 'en-US');
     for (const [hour, twelve, twentyFour] of [
       [0, '12:30 AM', '00:30'],
       [12, '12:30 PM', '12:30'],
@@ -202,7 +203,7 @@ describe('Monitoring', () => {
   });
 
   it('keeps raw lines and renders timestamped log events as text', () => {
-    const clock = monitorClock(true);
+    const clock = monitorClock(defaultDateTime);
     expect(logEvent('not json', clock)).toMatchObject({ level: 'RAW', text: 'not json' });
     const line = {
       timestamp: '2026-01-01T10:30:00Z',

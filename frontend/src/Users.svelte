@@ -1,50 +1,67 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import {
     actions,
+    defaultView,
     filters,
     filterProfiles,
     lifecycle,
     linkDecisions,
+    loadDirectoryView,
     profileSubtitle,
+    saveDirectoryView,
     sortOptions,
     sortProfiles,
+    type DirectoryView,
     type Entry,
     type ProfileFilter,
-    type ProfileOrder,
   } from './lib/users';
   import type { components } from './generated/api';
   import AccountId from './lib/AccountId.svelte';
+  import { portalClock } from './lib/portal-clock';
   import AppShell from './lib/AppShell.svelte';
   import Avatar from './lib/Avatar.svelte';
   import Dialog from './lib/Dialog.svelte';
   import Icon from './lib/Icon.svelte';
+  import { stageManualProfile } from './lib/alias-drafts';
   import { api, ApiError, errorMessage, readSignal, validatedData } from './lib/api';
+  import { discordAvatar, fetchProfile } from './lib/profile-api';
 
   type Models = components['schemas'];
   type Change = Models['ProfileChange'];
   type Edit = Omit<Change, 'revision' | 'profile_id'>;
-  const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-  const timestamp = (value: number | null) =>
-    value == null ? 'Unknown' : dates.format(value * 1000);
   let page = $state.raw<Models['UsersPage']>();
+  const clock = $derived(portalClock(page?.identity.date_time));
+  const timestamp = (value: number | null) =>
+    value == null ? 'Unknown' : clock.dateTime(value * 1000);
   let selected = $state<number>();
-  let user = $derived(page?.directory.users.find((u) => u.profile_id === selected));
+  let user = $derived(
+    selected === undefined
+      ? undefined
+      : page?.directory.users.find((u) => u.profile_id === selected),
+  );
   let levels = $derived(Object.entries(page?.directory.levels ?? {}));
   let myLevel = $derived(page?.directory.actor_level);
-  let actorNames = $derived.by(() => {
-    const names = new Map<string, string>();
+  const canAddUser = $derived(
+    page &&
+      page.directory.levels.Sudo !== undefined &&
+      page.directory.actor_level >= page.directory.levels.Sudo,
+  );
+  let manual = $state<{ userId: string; name: string }>();
+  const profilesByDiscordId = $derived.by(() => {
+    const profiles = new Map<string, Entry>();
     for (const entry of page?.directory.users ?? []) {
-      if (entry.discord_id) names.set(entry.discord_id, entry.label);
+      if (entry.discord_id) profiles.set(entry.discord_id, entry);
     }
-    return names;
+    return profiles;
   });
-  let search = $state('');
-  let filter = $state<ProfileFilter>('All');
-  let role = $state<Entry['level'] | null>(null);
-  let sort = $state<ProfileOrder>('Name');
-  let filtered = $derived(!!search || role !== null || filter !== 'All');
+  let view = $state<DirectoryView>({ ...defaultView });
+  let viewWarning = $state('');
+  const owner = $derived(page?.identity.user_id);
+  const filtered = $derived(
+    !!view.search || view.role !== null || view.filter !== defaultView.filter,
+  );
   let reviewCount = $derived(page?.directory.users.filter(filters['Needs review']).length ?? 0);
   let outcome = $state<Change['action']>();
   let busy = $state(false);
@@ -58,16 +75,35 @@
   let level = $state<Entry['level']>(0);
   let section = $state<string | null>(null);
   let history = $state.raw<Models['ProfileHistory'][] | null>();
-  let ordered = $derived(sortProfiles(page?.directory.users ?? [], sort));
-  let rows = $derived(filterProfiles(ordered, filter, role, search));
+  let ordered = $derived(sortProfiles(page?.directory.users ?? [], view.sort));
+  let rows = $derived(filterProfiles(ordered, view.filter, view.role, view.search));
   let levelNames = $derived(new Map(levels.map(([name, value]) => [value, name])));
 
-  const sectionLabel = (key: string) =>
-    key.charAt(0).toUpperCase() + key.slice(1).replaceAll('_', ' ');
-  function resetFilters(group: ProfileFilter = 'All') {
-    search = '';
-    filter = group;
-    role = null;
+  function sectionLabel(key: string): string {
+    switch (key) {
+      case 'web_chat':
+        return 'Date and time';
+      case 'timestamp':
+        return 'Discord timestamps';
+      case 'user_plate':
+        return 'Pinned actions';
+      default:
+        return key.charAt(0).toUpperCase() + key.slice(1).replaceAll('_', ' ');
+    }
+  }
+  const profileHref = (userId: string) => `/profile?user=${encodeURIComponent(userId)}`;
+  $effect(() => {
+    if (!owner) return;
+    try {
+      saveDirectoryView(owner, view);
+    } catch {
+      viewWarning = 'Cannot save filters in this tab.';
+    }
+  });
+  function resetFilters(group: ProfileFilter = defaultView.filter) {
+    view.search = '';
+    view.filter = group;
+    view.role = null;
   }
   function select(row?: Entry) {
     outcome = undefined;
@@ -89,6 +125,8 @@
     outcome = undefined;
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
       page = undefined;
+      view = { ...defaultView };
+      manual = undefined;
       select();
     }
     error = errorMessage(cause);
@@ -101,7 +139,18 @@
     busy = true;
     error = '';
     try {
-      page = validatedData(await api.GET('/api/users', { signal: readSignal() }));
+      const next = validatedData(await api.GET('/api/users', { signal: readSignal() }));
+      if (next.identity.user_id !== owner) {
+        selected = undefined;
+        viewWarning = '';
+        try {
+          view = loadDirectoryView(next.identity.user_id, next.directory.levels);
+        } catch {
+          view = { ...defaultView };
+          viewWarning = 'Cannot restore filters. Using defaults.';
+        }
+      }
+      page = next;
       select(page.directory.users.find((u) => u.profile_id === selected));
     } catch (e) {
       showError(e);
@@ -112,6 +161,30 @@
   onMount(() => {
     void refresh();
   });
+  async function openDraft(): Promise<void> {
+    if (!page || !canAddUser || !manual || busy) return;
+    const userId = manual.userId.trim();
+    const duplicate = 'This user is already listed. Open their existing profile.';
+    const existing = profilesByDiscordId.get(userId);
+    if (existing) {
+      error = existing.state === 'blocked' ? 'This Discord ID is blocked.' : duplicate;
+      return;
+    }
+    busy = true;
+    error = '';
+    try {
+      if (await fetchProfile(userId)) {
+        error = duplicate;
+        return;
+      }
+      stageManualProfile(page.identity.user_id, userId, manual.name);
+      window.location.assign(profileHref(userId));
+    } catch (cause) {
+      showError(cause);
+    } finally {
+      busy = false;
+    }
+  }
   async function loadHistory(row: Entry) {
     if (history !== undefined) return;
     history = null;
@@ -160,16 +233,7 @@
 
 {#snippet avatar(row: Entry)}
   <span class="portrait" aria-hidden="true">
-    <Avatar
-      src={row.avatar_hash && row.discord_id
-        ? 'https://cdn.discordapp.com/avatars/' +
-          row.discord_id +
-          '/' +
-          encodeURIComponent(row.avatar_hash) +
-          '.png?size=128'
-        : null}
-      loading="lazy"
-    >
+    <Avatar src={discordAvatar(row.discord_id, row.avatar_hash)} loading="lazy">
       {#if row.state === 'blocked'}
         <Icon name="disabled" />
       {:else if !row.discord_id}
@@ -215,11 +279,22 @@
           {#if reviewCount}
             <button
               class="pending"
-              aria-pressed={filter === 'Needs review'}
-              onclick={() => resetFilters(filter === 'Needs review' ? 'All' : 'Needs review')}
+              aria-pressed={view.filter === 'Needs review'}
+              onclick={() =>
+                resetFilters(view.filter === 'Needs review' ? defaultView.filter : 'Needs review')}
             >
               <Icon name="link" />Needs review · {reviewCount}
             </button>
+          {/if}
+          {#if canAddUser}
+            <button
+              aria-haspopup="dialog"
+              disabled={busy}
+              onclick={() => {
+                error = '';
+                manual = { userId: '', name: '' };
+              }}><Icon name="plus" />Add user</button
+            >
           {/if}
           <button aria-label="Refresh" title="Refresh" onclick={refresh} disabled={busy}
             ><Icon name="refresh" /><span class="wide">Refresh</span></button
@@ -233,33 +308,34 @@
             ><Icon name="search" /><input
               type="search"
               placeholder="Name, alias or ID"
-              bind:value={search}
+              bind:value={view.search}
             /></span
           >
         </label>
         <label
-          >Profiles<select bind:value={filter}>
+          >Profiles<select bind:value={view.filter}>
             {#each Object.keys(filters) as key}<option>{key}</option>{/each}
           </select></label
         >
         <label
-          >Access<select bind:value={role}>
+          >Access<select bind:value={view.role}>
             <option value={null}>All levels</option>
             {#each levels as [label, value]}<option {value}>{label}</option>{/each}
           </select></label
         >
         <label class="sort"
-          >Sort by<select bind:value={sort}>
+          >Sort by<select bind:value={view.sort}>
             {#each sortOptions as name}<option>{name}</option>{/each}
           </select></label
         >
       </div>
+      {#if viewWarning}<small role="status">{viewWarning}</small>{/if}
       {#if filtered}
         <button class="clear" onclick={() => resetFilters()}
           ><Icon name="close" />Clear filters</button
         >
       {/if}
-      {#if !user}{@render feedback()}{/if}
+      {#if !user && !manual}{@render feedback()}{/if}
       <div class="list" aria-busy={busy}>
         <div class="columns headings" aria-hidden="true">
           <span>Profile</span><span class="providers">Accounts</span><span>Status</span><span
@@ -288,8 +364,8 @@
               {#if plain}<small class="wide">Active</small>{/if}
             </span>
             <span class="level">{levelNames.get(row.level)}</span>
-            <small class="seen" class:unknown={!row.last_seen}
-              >{#if row.last_seen}<span>Last seen ·</span>{timestamp(
+            <small class="seen" class:unknown={row.last_seen === null}
+              >{#if row.last_seen !== null}<span>Last seen ·</span>{timestamp(
                   row.last_seen,
                 )}{:else}—{/if}</small
             >
@@ -307,7 +383,52 @@
       </div>
     </section>
   </div>
-  {#if user && page}
+  {#if manual && canAddUser}
+    <Dialog
+      title="Add user"
+      {busy}
+      onclose={() => {
+        manual = undefined;
+        error = '';
+      }}
+    >
+      <form
+        class="details"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void openDraft();
+        }}
+      >
+        <label
+          >Discord user ID<input
+            bind:value={manual.userId}
+            inputmode="numeric"
+            pattern="[0-9]+"
+            required
+            autocomplete="off"
+            disabled={busy}
+            {@attach (node) => {
+              void tick().then(() => node.focus());
+            }}
+          /></label
+        >
+        <label
+          >Account display name (optional)<input
+            bind:value={manual.name}
+            autocomplete="off"
+            disabled={busy}
+          /></label
+        >
+        <small>The user is created when you save the profile.</small>
+        {@render feedback()}
+        <div class="action-group">
+          <button class="primary" type="submit" disabled={busy || !manual.userId.trim()}
+            ><Icon name="folder" />Open draft</button
+          >
+        </div>
+      </form>
+    </Dialog>
+  {:else if user && page}
     {@const row = user}
     <Dialog
       title={row.label}
@@ -326,11 +447,8 @@
             >
           </div>
           {#if row.discord_id && row.state !== 'blocked'}
-            <a
-              class="profile"
-              href={'/profile?user=' + row.discord_id}
-              target="_blank"
-              rel="noopener">Open Profile <Icon name="external" /></a
+            <a class="profile" href={profileHref(row.discord_id)} target="_blank" rel="noopener"
+              >Open Profile <Icon name="external" /></a
             >
           {/if}
         </div>
@@ -367,7 +485,9 @@
           {:else if change.action === 'level' && change.level !== undefined && change.level !== null}
             <p>{levelNames.get(row.level)} → {levelNames.get(change.level)}</p>
           {:else if change.action === 'reset'}
-            <p>Restore defaults for {section?.replaceAll('_', ' ') ?? 'all settings'}.</p>
+            <p>
+              Restore defaults for {change.section ? sectionLabel(change.section) : 'all settings'}.
+            </p>
           {:else if link}
             <p><strong>{link.player}</strong> → <strong>{row.label}</strong></p>
             <AccountId provider={link.account.provider} identifier={link.account.identifier} />
@@ -500,7 +620,7 @@
                   <p class="event">
                     <small
                       >{timestamp(item.time)} · {item.actor
-                        ? (actorNames.get(item.actor) ?? item.actor)
+                        ? (profilesByDiscordId.get(item.actor)?.label ?? item.actor)
                         : 'Yuki'}</small
                     >{item.description}
                   </p>
@@ -861,11 +981,6 @@
     }
     .panel-heading h2 {
       flex-basis: auto;
-    }
-    .panel-heading > .panel-actions:has(> :nth-child(2)) {
-      flex: 0 1 auto;
-      border-top: 0;
-      border-inline-start: 1px solid var(--mod-border);
     }
     .panel-actions button {
       padding-inline: 8px;

@@ -10,7 +10,7 @@ import authority_service
 import config
 import identity
 import profile_service
-from _async_utils import run_blocking, wait_with_deferred_cancellation
+from _async_utils import run_blocking, run_blocking_owned, wait_with_deferred_cancellation
 from _security import Power_Level
 from mod_web_auth import ModWebUser
 from profile_models import DirectoryQuery, ProfileConflictError, ProfileEdit, UserDirectory
@@ -20,7 +20,6 @@ from web_api.aliases_models import (
     AliasSaveRequest,
     AliasSaveResult,
     AliasScope,
-    AliasUserOption,
     AliasValues,
 )
 
@@ -51,16 +50,6 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
             scopes.update(scope.strip().lower() for scope in self._manager.list_known_scopes() if scope.strip())
         return tuple(sorted(scopes, key=str.casefold))
 
-    @staticmethod
-    def _alias_target_label(*, name_cache: identity.Name_Cache, user_id: int, viewer: ModWebUser) -> str:
-        entry = name_cache.by_id.get(user_id)
-        username = entry.account if entry is not None else (viewer.username if user_id == viewer.discord_id else None)
-        global_name = (
-            entry.global_name if entry is not None else (viewer.global_name if user_id == viewer.discord_id else None)
-        )
-        primary = global_name or username
-        return str(user_id) if primary is None else f"{primary} ({user_id})"
-
     def _can_edit_profile(self, viewer: ModWebUser, user_id: int) -> bool:
         if user_id == viewer.discord_id:
             return True
@@ -75,14 +64,24 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
         return viewer
 
     def _alias_profile(self, cache: identity.Name_Cache, user_id: int, viewer: ModWebUser) -> AliasProfile:
-        entry = cache.by_id.get(user_id)
-        if entry is None and user_id != viewer.discord_id:
-            raise HTTPException(404, "User is not cached. Use Add user to create a manual profile.")
-        values = AliasValues.from_names(entry or identity.UserNames(), self._alias_known_scopes())
+        own = user_id == viewer.discord_id
+        names = cache.by_id.get(user_id)
+        if names is None:
+            if not own:
+                raise HTTPException(404, "Profile not found. To create one, select Add user on the Users page.")
+            names = identity.UserNames()
+        values = AliasValues.from_names(names, self._alias_known_scopes())
+        level_label = None
+        if own:
+            level_label = self._user_level_label(viewer)
+        elif self._acl is not None:
+            level_label = self._acl.assigned_level(user_id).name.title()
         return AliasProfile(
             user_id=str(user_id),
-            label=self._alias_target_label(name_cache=cache, user_id=user_id, viewer=viewer),
-            is_manual=entry.is_manual if entry is not None else False,
+            label=next(iter(names.labels()), viewer.display_name if own else str(user_id)),
+            avatar_hash=names.avatar_hash,
+            level_label=level_label,
+            is_manual=names.is_manual,
             values=values,
             revision=values.revision(generation=authority_service.access.generation(user_id)),
             read_only=not self._can_edit_profile(viewer, user_id),
@@ -90,39 +89,15 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
 
     async def alias_configuration(self, request: Request) -> AliasConfiguration:
         viewer = self._alias_viewer(request)
-        async with self._aliases_lock:
-            if profile_service.active() and config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-                try:
-                    await self._sync_name_cache_with_authority_if_remote_async(name_cache=identity.Name_Cache())
-                except (OSError, RuntimeError) as error:
-                    raise HTTPException(503, "Cannot refresh profiles. Try again.") from error
-            elif profile_service.store() and self._user_has_level(viewer, Power_Level.admin):
-                await run_blocking(identity.Name_Cache().sync_profile_ids)
-            return self._alias_configuration(request, viewer)
-
-    def _alias_configuration(self, request: Request, viewer: ModWebUser) -> AliasConfiguration:
-        can_manage = self._user_has_level(viewer, Power_Level.sudo)
-        cache = identity.Name_Cache()
-        user_ids = {viewer.discord_id}
-        if self._user_has_level(viewer, Power_Level.admin):
-            user_ids.update(cache.by_id)
-        users = [
-            AliasUserOption(
-                user_id=str(user_id), label=self._alias_target_label(name_cache=cache, user_id=user_id, viewer=viewer)
-            )
-            for user_id in user_ids
-        ]
         scope_labels = {scope.value: scope.display_name for scope in config.AppScopes}
-        return AliasConfiguration(
-            identity=self.browser_identity(request),
-            deployment=browser_deployment(),
-            can_manage_users=can_manage,
-            scopes=sorted(
-                (AliasScope(key=scope, label=scope_labels.get(scope, scope)) for scope in self._alias_known_scopes()),
-                key=lambda scope: scope.label.casefold(),
-            ),
-            users=sorted(users, key=lambda user: user.label.casefold()),
-        )
+        scopes = (AliasScope(key=key, label=scope_labels.get(key, key)) for key in self._alias_known_scopes())
+        async with self._aliases_lock:
+            return AliasConfiguration(
+                identity=await run_blocking_owned(self.browser_identity_for, viewer),
+                deployment=browser_deployment(),
+                can_manage_users=self._user_has_level(viewer, Power_Level.sudo),
+                scopes=sorted(scopes, key=lambda scope: scope.label.casefold()),
+            )
 
     async def alias_profile(self, request: Request, user_id: int) -> AliasProfile:
         viewer = self._alias_viewer(request)
@@ -131,10 +106,12 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
         async with self._aliases_lock:
             cache = identity.Name_Cache()
             if profile_service.active() and config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-                if not await run_blocking(cache.refresh_from_authority):
-                    raise HTTPException(503, "Cannot refresh profiles. Try again.")
-            elif profile_service.store() and user_id not in cache.by_id and user_id != viewer.discord_id:
-                await run_blocking(cache.sync_profile_ids)
+                try:
+                    await self._sync_name_cache_with_authority_if_remote_async(name_cache=cache)
+                except (OSError, RuntimeError) as error:
+                    raise HTTPException(503, "Cannot refresh the profile. Try again.") from error
+            elif profile_service.store():
+                await run_blocking_owned(cache.sync_profile_id, user_id)
             return self._alias_profile(cache, user_id, viewer)
 
     async def save_alias_profile(self, request: Request, user_id: int, payload: AliasSaveRequest) -> AliasSaveResult:
@@ -224,4 +201,4 @@ class ModWebStatusAliasesMixin(ModWebServiceSupport):
 
     @classmethod
     async def _sync_name_cache_with_authority_if_remote_async(cls, *, name_cache: identity.Name_Cache) -> None:
-        await run_blocking(cls._sync_name_cache_with_authority_if_remote, name_cache=name_cache)
+        await run_blocking_owned(cls._sync_name_cache_with_authority_if_remote, name_cache=name_cache)

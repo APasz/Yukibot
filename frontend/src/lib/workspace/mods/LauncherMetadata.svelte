@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ChoiceLatch from '../../ChoiceLatch.svelte';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { onDestroy, untrack } from 'svelte';
@@ -23,6 +24,7 @@
   } from './metadata';
   import LauncherCandidates from './LauncherCandidates.svelte';
 
+  const clock = usePortalClock();
   type Mode = Schema['LauncherLookupMode'];
   let {
     path,
@@ -251,7 +253,7 @@
       <div class="summary">
         <span role="status"
           >{draft.expired ? 'Preview expired' : 'Ready to save'}{review.expires_at && !draft.expired
-            ? ' by ' + new Date(review.expires_at).toLocaleTimeString()
+            ? ' by ' + clock().timeWithSeconds(review.expires_at)
             : ''}</span
         >
         <button type="button" disabled={editing} onclick={() => lookup('inspect')}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import type { Snippet } from 'svelte';
   import LoaderBuildPicker from '../../LoaderBuildPicker.svelte';
   import Icon from '../../Icon.svelte';
@@ -16,13 +17,13 @@
     releaseValue,
     requiresConsent,
     savedTarget,
-    timestamp,
     verifyTarget,
     type Catalogue,
     type Review,
     type Target,
   } from './model';
 
+  const clock = usePortalClock();
   let {
     layout,
     data,
@@ -87,7 +88,7 @@
         · {info.app_id}{/if}
     </h3>
     {#if data.checked_at_unix_ms}
-      <small class="heading-meta muted">Checked {timestamp(data.checked_at_unix_ms)}</small>
+      <small class="heading-meta muted">Checked {clock().compact(data.checked_at_unix_ms)}</small>
     {/if}
     <div class="panel-actions action-group">
       <button disabled={unavailable} onclick={onrefresh}><Icon name="refresh" />Refresh</button>

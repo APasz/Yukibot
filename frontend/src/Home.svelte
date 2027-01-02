@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import './home.css';
+  import { portalClock } from './lib/portal-clock';
   import AppShell from './lib/AppShell.svelte';
   import HomeKonami from './lib/HomeKonami.svelte';
   import HomeNodePanel from './lib/HomeNodePanel.svelte';
@@ -28,7 +29,8 @@
   let connected = $state(false);
   const recovery = provideRecovery(() => identity?.user_id ?? null);
   let now = $state(Date.now());
-  const overview = $derived(nodes && homeOverview(nodes, connected, now));
+  const clock = $derived(portalClock(identity?.date_time));
+  const overview = $derived(nodes && homeOverview(nodes, connected, now, clock));
   const refreshAt = $derived(overview?.refreshAt ?? Infinity);
   const accessDenied = 'You no longer have access to the dashboard.';
   const devApi = new URLSearchParams(window.location.search).getAll('dev_api').at(-1);

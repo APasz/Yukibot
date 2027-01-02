@@ -7,6 +7,12 @@ from enum import StrEnum
 from country import Country
 
 
+class CurrencyRateProvider(StrEnum):
+    ECB = "ECB"
+    FRANKFURTER = "Frankfurter"
+    EXCHANGE_RATE_HOST = "exchangerate.host"
+
+
 class Currency(StrEnum):
     AUD = "AUD"
     CHF = "CHF"

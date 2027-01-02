@@ -8,6 +8,7 @@
   import PreviewHeader from './lib/PreviewHeader.svelte';
   import ChatEventInspector from './lib/ChatEventInspector.svelte';
   import ChatSampleEditor from './lib/ChatSampleEditor.svelte';
+  import { defaultDateTime } from './generated/date-time';
   import ChatTimeline from './lib/ChatTimeline.svelte';
   import ChatViewport from './lib/ChatViewport.svelte';
   import { api, ApiError, errorMessage, readSignal, validatedData } from './lib/api';
@@ -44,7 +45,7 @@
   let scenario = $state<Scenario>('Minecraft');
   let iconScope = $state<AppIconScope | null>('minecraft');
   let groupMessages = $state(true);
-  let use24Hour = $state(true);
+  let use24Hour = $state<boolean>(defaultDateTime.use_24_hour_time);
   let history = $state.raw<{ entries: readonly Entry[]; index: number; startTime: string }[]>([]);
   let editing: EventTarget | null = null;
   let rendered = $state.raw(emptyPreview);
@@ -288,7 +289,7 @@
           <ChatTimeline
             {messages}
             gameIcon={iconScope ? appIconSource(iconScope) : null}
-            {use24Hour}
+            preferences={{ ...defaultDateTime, use_24_hour_time: use24Hour }}
             {groupMessages}
             onselect={select}
             selectedId={current?.id}

@@ -99,10 +99,27 @@ class Name_Cache(NameCodec, metaclass=Singleton):
         self._rebuild_aliases()
 
     @_name_write
-    def sync_profile_ids(self) -> None:
-        """Logins, preferences and permission grants can create profiles without a name write."""
-        if (db := authority_service.profile_store) and db.discord_ids() != self.by_id.keys():
-            self.reload_profiles()
+    def sync_profile_id(self, user_id: int) -> None:
+        """Reconcile a single account with the local profile store."""
+        db = authority_service.profile_store
+        if db is None:
+            return
+        previous = self.by_id.get(user_id)
+        current = db.profile_names(user_id)
+        if current is not None:
+            self._normalise_user(current)
+        if current == previous:
+            return
+        if current is None:
+            del self.by_id[user_id]
+        else:
+            self.by_id[user_id] = current
+        # Logins, preferences and grants can add an empty profile with nothing to index.
+        if any(
+            entry and (entry.names or entry.nicknames or entry.display_overrides.value or entry.platform_ids)
+            for entry in (previous, current)
+        ):
+            self._rebuild_aliases()
 
     def _read(self) -> None:
         if authority_service.profile_store:

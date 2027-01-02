@@ -2017,8 +2017,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "string",
-                  "title": "Response Currency Backup Quote"
+                  "$ref": "#/components/schemas/CurrencyQuote"
                 }
               }
             }
@@ -9317,13 +9316,6 @@
             },
             "type": "array",
             "title": "Scopes"
-          },
-          "users": {
-            "items": {
-              "$ref": "#/components/schemas/AliasUserOption"
-            },
-            "type": "array",
-            "title": "Users"
           }
         },
         "additionalProperties": false,
@@ -9331,8 +9323,7 @@
         "required": [
           "identity",
           "can_manage_users",
-          "scopes",
-          "users"
+          "scopes"
         ],
         "title": "AliasConfiguration"
       },
@@ -9345,6 +9336,28 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "avatar_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Hash"
+          },
+          "level_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level Label"
           },
           "is_manual": {
             "type": "boolean",
@@ -9468,25 +9481,6 @@
           "label"
         ],
         "title": "AliasScope"
-      },
-      "AliasUserOption": {
-        "properties": {
-          "user_id": {
-            "type": "string",
-            "title": "User Id"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "user_id",
-          "label"
-        ],
-        "title": "AliasUserOption"
       },
       "AliasValues": {
         "properties": {
@@ -11012,6 +11006,13 @@
               "app_start_stop": "classic",
               "app_kill": "classic",
               "home_stop_error": false
+            }
+          },
+          "date_time": {
+            "$ref": "#/components/schemas/ModWebChatSettings-Output",
+            "default": {
+              "use_24_hour_time": true,
+              "date_format": "browser"
             }
           },
           "css_variables": {
@@ -12867,13 +12868,15 @@
             "type": "boolean",
             "title": "Adjusted"
           },
-          "stamp": {
-            "type": "string",
-            "title": "Stamp"
-          },
-          "summary": {
-            "type": "string",
-            "title": "Summary"
+          "rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyRateSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "needs_backup": {
             "type": "boolean",
@@ -12891,8 +12894,7 @@
         "required": [
           "total",
           "adjusted",
-          "stamp",
-          "summary",
+          "rate",
           "needs_backup",
           "rows"
         ],
@@ -12980,6 +12982,30 @@
         ],
         "title": "CurrencyOption"
       },
+      "CurrencyQuote": {
+        "properties": {
+          "amount": {
+            "type": "string",
+            "title": "Amount"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CurrencyRateSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "amount",
+          "rate"
+        ],
+        "title": "CurrencyQuote"
+      },
       "CurrencyQuoteRequest": {
         "properties": {
           "source": {
@@ -13001,6 +13027,52 @@
           "target"
         ],
         "title": "CurrencyQuoteRequest"
+      },
+      "CurrencyRateProvider": {
+        "type": "string",
+        "enum": [
+          "ECB",
+          "Frankfurter",
+          "exchangerate.host"
+        ],
+        "title": "CurrencyRateProvider"
+      },
+      "CurrencyRateSource": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/CurrencyRateProvider"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "stale_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stale Days"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "as_of",
+          "stale_days"
+        ],
+        "title": "CurrencyRateSource"
       },
       "CurrencyRequest": {
         "properties": {
@@ -13060,6 +13132,17 @@
           "file_id"
         ],
         "title": "CurseForgeFileReference"
+      },
+      "DateFormat": {
+        "type": "string",
+        "enum": [
+          "browser",
+          "day_month_name_year",
+          "day_month_year",
+          "month_day_year",
+          "year_month_day"
+        ],
+        "title": "DateFormat"
       },
       "DelayThreshold": {
         "type": "integer",
@@ -20511,12 +20594,16 @@
             "type": "boolean",
             "title": "Use 24 Hour Time",
             "default": true
+          },
+          "date_format": {
+            "$ref": "#/components/schemas/DateFormat",
+            "default": "browser"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "ModWebChatSettings",
-        "description": "Stored web-chat and timestamp display choices."
+        "description": "Portal date and time preferences, stored under the original web_chat key."
       },
       "ModWebChatSettings-Output": {
         "properties": {
@@ -20524,15 +20611,20 @@
             "type": "boolean",
             "title": "Use 24 Hour Time",
             "default": true
+          },
+          "date_format": {
+            "$ref": "#/components/schemas/DateFormat",
+            "default": "browser"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "use_24_hour_time"
+          "use_24_hour_time",
+          "date_format"
         ],
         "title": "ModWebChatSettings",
-        "description": "Stored web-chat and timestamp display choices."
+        "description": "Portal date and time preferences, stored under the original web_chat key."
       },
       "ModWebColorScheme": {
         "type": "string",
@@ -20742,7 +20834,8 @@
           "web_chat": {
             "$ref": "#/components/schemas/ModWebChatSettings-Input",
             "default": {
-              "use_24_hour_time": true
+              "use_24_hour_time": true,
+              "date_format": "browser"
             }
           },
           "user_plate": {
@@ -20837,7 +20930,8 @@
           "web_chat": {
             "$ref": "#/components/schemas/ModWebChatSettings-Output",
             "default": {
-              "use_24_hour_time": true
+              "use_24_hour_time": true,
+              "date_format": "browser"
             }
           },
           "user_plate": {

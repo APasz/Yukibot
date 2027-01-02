@@ -1,3 +1,4 @@
+import { defaultClock, type PortalClock } from './portal-clock';
 import type { components } from '../generated/api';
 import { validateHomeSnapshot, validateHomeUsage } from '../generated/home-validator';
 import {
@@ -104,16 +105,6 @@ export function shortcutHref(event: MouseEvent, capability: HomeCapability): str
   return event.shiftKey && capability.popout_href ? capability.popout_href : capability.href;
 }
 
-const exactTimeFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'long',
-});
-const shortTimeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
-const shortDateFormat = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'short',
-  timeStyle: 'short',
-});
-
 const minuteMs = 60_000;
 const hourMs = 60 * minuteMs;
 const dayMs = 24 * hourMs;
@@ -139,7 +130,7 @@ export type NodeDetail = { label: string; value: string } & (
   { signal: LatencySignal } | { icon?: ReturnType<typeof uptimeRows>[number]['icon'] }
 );
 
-function nodePresentation(node: HomeNode, connected: boolean, now: number) {
+function nodePresentation(node: HomeNode, connected: boolean, now: number, clock: PortalClock) {
   const status = connected ? nodeStatus(node.availability, node.high_latency) : 'cached';
   const state = nodeStates[status];
   const { label, stale } = state;
@@ -155,15 +146,15 @@ function nodePresentation(node: HomeNode, connected: boolean, now: number) {
       refreshAt = duration.refreshAt;
       details.push({
         label: status === 'offline' ? 'Last seen' : 'Since',
-        value: exactTimeFormat.format(since),
+        value: clock.exact(since),
       });
     }
   } else if (caption && node.updated_at) {
     const updated = new Date(node.updated_at);
     const format =
-      updated.toDateString() === new Date(now).toDateString() ? shortTimeFormat : shortDateFormat;
-    caption += ` · ${format.format(updated)}`;
-    details.push({ label: 'Last updated', value: exactTimeFormat.format(updated) });
+      updated.toDateString() === new Date(now).toDateString() ? clock.time : clock.compact;
+    caption += ` · ${format(updated)}`;
+    details.push({ label: 'Last updated', value: clock.exact(updated) });
   }
   if (!stale && !node.is_portal) {
     for (const { key, label } of latencyRows) {
@@ -186,7 +177,12 @@ export type HomeNodeView = ReturnType<typeof nodePresentation>;
 // Online headings have no clock-dependent text. Patches retain unchanged node objects.
 const onlineViews = new WeakMap<HomeNode, HomeNodeView>();
 
-export function homeOverview(source: readonly HomeNode[], connected: boolean, now = Date.now()) {
+export function homeOverview(
+  source: readonly HomeNode[],
+  connected: boolean,
+  now = Date.now(),
+  clock = defaultClock,
+) {
   const nodes: HomeNodeView[] = [];
   let portal: HomeNodeView | undefined;
   let total = 0;
@@ -197,7 +193,7 @@ export function homeOverview(source: readonly HomeNode[], connected: boolean, no
   for (const node of source) {
     let view = connected ? onlineViews.get(node) : undefined;
     if (!view) {
-      view = nodePresentation(node, connected, now);
+      view = nodePresentation(node, connected, now, clock);
       if (view.status === 'online') onlineViews.set(node, view);
     }
     if (node.is_portal) {

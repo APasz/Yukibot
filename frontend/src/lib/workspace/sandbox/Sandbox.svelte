@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import ErrorToast from '../../notifications/ErrorToast.svelte';
   import { getAbortSignal, untrack } from 'svelte';
   import type { components } from '../../../generated/api';
@@ -12,6 +13,7 @@
   import { sandboxCapture } from './capture.svelte';
   import Options from './Options.svelte';
 
+  const clock = usePortalClock();
   let {
     path,
     active,
@@ -42,10 +44,6 @@
   const { listing } = capture;
   const snapshot = $derived(listing.data?.snapshot);
   const captured = $derived(snapshot?.sandbox_code);
-  const timestamp = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'medium',
-  });
   const codePath = `${sandboxPath}/code` as const;
   type CodeSettings = components['schemas']['SandboxCodeSettings'];
   let saved = $state.raw<CodeSettings>();
@@ -218,8 +216,7 @@
           {#if snapshot}
             <span
               >{snapshot.app_version ? snapshot.app_version + ' · ' : ''}<time
-                datetime={snapshot.generated_at}
-                >{timestamp.format(Date.parse(snapshot.generated_at))}</time
+                datetime={snapshot.generated_at}>{clock().withSeconds(snapshot.generated_at)}</time
               ></span
             >
           {/if}

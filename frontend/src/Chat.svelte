@@ -225,7 +225,7 @@
         bind:this={timeline}
         messages={snapshot.messages}
         gameIcon={appIconSource(config.scope, config.install_profile, snapshot.minecraft_loader)}
-        use24Hour={config.use_24_hour_time}
+        preferences={config.identity.date_time}
         {active}
         onreply={config.can_send ? selectReply : undefined}
       />

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { defaultDateTime } from '../generated/date-time';
 import { defaultPowerButtons } from '../generated/power-buttons';
 import {
   effectiveColor,
@@ -23,7 +24,7 @@ const defaults: UserSettings = {
     info_color_hex: null,
   },
   user_plate: { pins: [{ action: 'settings', icon_only: false }], avatar_action: 'aliases' },
-  web_chat: { use_24_hour_time: true },
+  web_chat: { ...defaultDateTime },
   timestamp: { timezone_name: 'UTC', style: 's', starred: [], rounding_unit: 'S' },
   country: null,
   pinned_currencies: [],
@@ -61,6 +62,15 @@ function editedSettings(): UserSettings {
 }
 
 describe('settings drafts', () => {
+  it('tracks a date-only change and restores the regional defaults', () => {
+    const draft = structuredClone(defaults);
+    draft.web_chat.date_format = 'year_month_day';
+    expect(settingsEqual(draft, defaults)).toBe(false);
+    const reset = resetSettingsSection(draft, defaults, 'regional');
+    expect(settingsEqual(reset, defaults)).toBe(true);
+    expect(reset.web_chat).not.toBe(defaults.web_chat);
+  });
+
   it('tracks each power control and resets the draft without sharing defaults', () => {
     const changes = {
       home_start_stop: 'solid',

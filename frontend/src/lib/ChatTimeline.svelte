@@ -7,12 +7,13 @@
   import type { Message } from './chat';
   import { useNotificationCenter } from './notifications/runtime';
   import { observePopoverPosition, positionPanel } from './popover';
+  import { portalClock, type DateTimePreferences } from './portal-clock';
   import { discordClock } from './time';
 
   let {
     messages,
     gameIcon,
-    use24Hour,
+    preferences,
     active = true,
     groupMessages = true,
     selectedId,
@@ -21,7 +22,7 @@
   }: {
     messages: readonly Message[];
     gameIcon: string | null;
-    use24Hour: boolean;
+    preferences: DateTimePreferences;
     active?: boolean;
     groupMessages?: boolean;
     selectedId?: string;
@@ -30,7 +31,8 @@
   } = $props();
 
   const getCenter = useNotificationCenter();
-  const clock = $derived(discordClock(use24Hour));
+  const clock = $derived(portalClock(preferences));
+  const discord = $derived(discordClock(preferences.use_24_hour_time));
   let scroll = $state<HTMLDivElement>();
   let visible = $state(!document.hidden);
   const menuId = $props.id();
@@ -92,7 +94,7 @@
   function localize(element: HTMLTimeElement, now: number) {
     const ms = Number(element.dataset.modChatUnix) * 1000;
     if (!Number.isFinite(new Date(ms).getTime())) return;
-    const label = clock.timestamp(ms, element.dataset.modChatTimeStyle ?? 'f', now);
+    const label = discord.timestamp(ms, element.dataset.modChatTimeStyle ?? 'f', now);
     if (element.textContent !== label) element.textContent = label;
   }
 
@@ -263,8 +265,8 @@
                 </div>
               {/if}
             </div>
-            <time datetime={new Date(ms).toISOString()} data-tooltip={clock.timestamp(ms, 'S')}>
-              {clock.message(ms)}
+            <time datetime={new Date(ms).toISOString()} data-tooltip={clock.withSeconds(ms)}>
+              {discord.message(ms)}
             </time>
             {#if message.copy_text || onreply}
               <button

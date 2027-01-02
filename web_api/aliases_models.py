@@ -24,14 +24,11 @@ class AliasModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
-class AliasUserOption(AliasModel):
-    user_id: str
-    label: str
-
-
 class AliasProfile(AliasModel):
     user_id: str
     label: str
+    avatar_hash: str | None = None
+    level_label: str | None = None
     is_manual: bool
     values: AliasValues
     revision: AliasRevision | None
@@ -48,7 +45,6 @@ class AliasConfiguration(AliasModel):
     deployment: BrowserDeployment | None = None
     can_manage_users: bool
     scopes: list[AliasScope]
-    users: list[AliasUserOption]
 
 
 class AliasSaveRequest(AliasModel):

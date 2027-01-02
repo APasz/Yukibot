@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { usePortalClock } from '../../portal-clock';
   import Icon from '../../Icon.svelte';
   import { bytes } from '../../metrics';
   import { offered, type InstancePath } from '../api';
@@ -7,7 +8,6 @@
     displayName,
     downloadUrl,
     fullName,
-    formatModified,
     quantity,
     rowType,
     type Listing,
@@ -15,6 +15,7 @@
     type Row,
   } from './catalogue';
 
+  const clock = usePortalClock();
   let {
     catalogue,
     view,
@@ -156,7 +157,7 @@
             <span class="identity">
               <strong>{displayName(row)}</strong>
               <small>
-                <time datetime={row.modified_at}>{formatModified(modified)}</time>
+                <time datetime={row.modified_at}>{clock().dateTime(modified)}</time>
                 {#if sizeText !== null}<span class="narrow"> · {sizeText}</span>{/if}
               </small>
             </span>

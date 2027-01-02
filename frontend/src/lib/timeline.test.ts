@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from 'vitest';
+import { defaultClock } from './portal-clock';
 import { sampleTime } from './metrics';
 import { browserTrace, sampleLayer } from './timeline';
 import type { Probe } from './types';
@@ -48,15 +49,17 @@ it('reuses SVG points while resizing, relabels comparisons and drops superseded 
   };
   let scale = 1;
   const x = (time: number) => time * scale;
-  const circles = sampleLayer(() => series, 'browser', x, identity);
-  const diamonds = sampleLayer(() => series, 'portal', x, identity);
+  const circles = sampleLayer(() => series, 'browser', x, identity, defaultClock);
+  const diamonds = sampleLayer(() => series, 'portal', x, identity, defaultClock);
   circles(browser);
   diamonds(portal);
   const first = browser.firstElementChild;
   const diamond = portal.firstElementChild;
   expect(browser.childElementCount).toBe(2);
   expect(portal.childElementCount).toBe(1);
-  expect(diamond?.getAttribute('data-tooltip')).toBe('Portal → Erin · 7 ms · ' + sampleTime(2000));
+  expect(diamond?.getAttribute('data-tooltip')).toBe(
+    'Portal → Erin · 7 ms · ' + sampleTime(2000, defaultClock),
+  );
   scale = 2;
   series = {
     ...series,
@@ -73,7 +76,7 @@ it('reuses SVG points while resizing, relabels comparisons and drops superseded 
   expect(portal.firstElementChild).toBe(diamond);
   expect(diamond?.getAttribute('transform')).toBe('translate(4000,9)');
   expect(diamond?.getAttribute('data-tooltip')).toBe(
-    'Portal → A · Erin · 9 ms · ' + sampleTime(2000),
+    'Portal → A · Erin · 9 ms · ' + sampleTime(2000, defaultClock),
   );
   series = { ...series, portal: [] };
   diamonds(portal);

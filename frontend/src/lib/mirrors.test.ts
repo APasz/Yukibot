@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
+import { portalClock } from './portal-clock';
 import { File as NativeFile } from 'node:buffer';
 import {
   mirrorData,
@@ -40,14 +41,11 @@ describe('mirror references', () => {
 
 it('formats browser-local timestamps with explicit UTC hover context', () => {
   const timestamp = '2026-09-06T16:09:23+00:00';
-  const result = mirrorTimestamp(timestamp);
-  expect(result.text).toBe(
-    new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
-      new Date(timestamp),
-    ),
-  );
+  const clock = portalClock({ date_format: 'year_month_day', use_24_hour_time: true }, 'en-US');
+  const result = mirrorTimestamp(timestamp, clock);
+  expect(result.text).toBe(clock.dateTime(new Date(timestamp)));
   expect(result.title).toContain('Local: ');
-  expect(result.title).toContain('UTC: 2026-09-06T16:09:23.000Z');
+  expect(result.title).toContain('UTC: 2026-09-06, 16:09:23');
 });
 
 it('shows safe server messages and mirror-specific validation errors', () => {

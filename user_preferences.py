@@ -110,10 +110,19 @@ class ModWebAppearanceSettings(_UserSettingsModel):
         return normalized.upper()
 
 
+class DateFormat(StrEnum):
+    BROWSER = "browser"
+    DAY_MONTH_NAME_YEAR = "day_month_name_year"
+    DAY_MONTH_YEAR = "day_month_year"
+    MONTH_DAY_YEAR = "month_day_year"
+    YEAR_MONTH_DAY = "year_month_day"
+
+
 class ModWebChatSettings(_UserSettingsModel):
-    """Stored web-chat and timestamp display choices."""
+    """Portal date and time preferences, stored under the original web_chat key."""
 
     use_24_hour_time: bool = True
+    date_format: DateFormat = DateFormat.BROWSER
 
 
 class ModWebUserPlateAction(StrEnum):
