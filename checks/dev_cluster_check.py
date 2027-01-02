@@ -6,24 +6,40 @@ import signal
 import subprocess
 import sys
 import unittest
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from threading import Event
+from types import MappingProxyType
+from unittest.mock import Mock, call, patch
 
+import requests
+
+from _authority import AUTHORITY_HEALTH_PATH
 from dev_cluster import (
     ClusterMember,
     ClusterPorts,
     ClusterProcessRecord,
     DevClusterManager,
-    _install_signal_handlers,
+    _ConsolePrinter,
     _run_repl,
     build_process_environment,
     load_dotenv_values,
+    main,
     merged_environment,
     parse_args,
     settings_from_environment,
 )
+from restart_state import DEV_CLUSTER_RESTART_EXIT_CODE, process_restart_exit_code
+
+
+_BASE_ENV = MappingProxyType({
+    "DATA_AUTHORITY_TOKEN": "authority-token",
+    "BOT_TOKEN": "yuki-token",
+    "ERIN_BOT_TOKEN": "erin-token",
+    "MOD_WEB_DISCORD_CLIENT_ID": "discord-client-id",
+})
+_SETTINGS = settings_from_environment(env=_BASE_ENV, env_file=Path(".env"))
 
 
 class DevClusterDotenvTests(unittest.TestCase):
@@ -84,14 +100,15 @@ class DevClusterDotenvTests(unittest.TestCase):
 
 class DevClusterSettingsTests(unittest.TestCase):
     def test_pid_probe_keeps_a_running_process_alive(self) -> None:
-        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
         try:
-            self.assertTrue(DevClusterManager._pid_exists(process.pid))
+            record = ClusterProcessRecord.capture(ClusterMember.PORTAL, process.pid)
+            self.assertTrue(record.is_running())
             self.assertIsNone(process.poll())
         finally:
             process.terminate()
             process.wait(timeout=5)
-        self.assertFalse(DevClusterManager._pid_exists(process.pid))
+        self.assertFalse(record.is_running())
 
     def test_settings_from_environment_uses_expected_token_fallbacks(self) -> None:
         settings = settings_from_environment(
@@ -188,19 +205,10 @@ class DevClusterSettingsTests(unittest.TestCase):
 
 
 class DevClusterEnvironmentTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.base_env = {
-            "DATA_AUTHORITY_TOKEN": "authority-token",
-            "BOT_TOKEN": "yuki-token",
-            "ERIN_BOT_TOKEN": "erin-token",
-            "MOD_WEB_DISCORD_CLIENT_ID": "discord-client-id",
-        }
-        self.settings = settings_from_environment(env=self.base_env, env_file=Path(".env"))
-
     def test_build_process_environment_for_yuki_sets_local_authority_and_node_api(self) -> None:
         env = build_process_environment(
-            base_env=self.base_env,
-            settings=self.settings,
+            base_env=_BASE_ENV,
+            settings=_SETTINGS,
             member=ClusterMember.YUKI,
         )
 
@@ -217,8 +225,8 @@ class DevClusterEnvironmentTests(unittest.TestCase):
 
     def test_build_process_environment_for_erin_clears_local_authority_binding(self) -> None:
         env = build_process_environment(
-            base_env=self.base_env,
-            settings=self.settings,
+            base_env=_BASE_ENV,
+            settings=_SETTINGS,
             member=ClusterMember.ERIN,
         )
 
@@ -232,8 +240,8 @@ class DevClusterEnvironmentTests(unittest.TestCase):
 
     def test_build_process_environment_for_portal_clears_bot_and_node_api_settings(self) -> None:
         env = build_process_environment(
-            base_env=self.base_env,
-            settings=self.settings,
+            base_env=_BASE_ENV,
+            settings=_SETTINGS,
             member=ClusterMember.PORTAL,
         )
 
@@ -245,7 +253,7 @@ class DevClusterEnvironmentTests(unittest.TestCase):
 
     def test_build_process_environment_for_reina_uses_its_own_identity_and_remote_authority(self) -> None:
         base_env = {
-            **self.base_env,
+            **_BASE_ENV,
             "REINA_BOT_TOKEN": "reina-token",
             "REINA_STARTED_CHANNEL": "123456789012345678",
             "DEV_CLUSTER_REINA_NODE_API_PORT": "9084",
@@ -284,8 +292,9 @@ class DevClusterEnvironmentTests(unittest.TestCase):
             ports.node_api_base_url(ClusterMember.PORTAL)
 
 
-class _RecordingPrinter:
+class _RecordingPrinter(_ConsolePrinter):
     def __init__(self) -> None:
+        super().__init__()
         self.lines: list[str] = []
 
     def line(self, text: str) -> None:
@@ -297,19 +306,21 @@ class _RecordingPrinter:
 
 class DevClusterManagerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.base_env = {
-            "DATA_AUTHORITY_TOKEN": "authority-token",
-            "BOT_TOKEN": "yuki-token",
-            "ERIN_BOT_TOKEN": "erin-token",
-        }
-        self.settings = settings_from_environment(env=self.base_env, env_file=Path(".env"))
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("dev_cluster._STATE_DIRECTORY", root))
+        process = self.enterContext(patch("dev_cluster.psutil.Process"))
+        process.return_value.create_time.return_value = 123.0
+
+    @cached_property
+    def manager(self) -> DevClusterManager:
+        return DevClusterManager(base_env=_BASE_ENV, settings=_SETTINGS, printer=_RecordingPrinter())
 
     def test_missing_reina_token_cannot_stop_an_existing_process(self) -> None:
-        manager = DevClusterManager(base_env=self.base_env, settings=self.settings)
+        manager = self.manager
         for operation in (manager.start, manager.restart):
             with self.subTest(operation=operation.__name__):
                 with (
-                    patch.object(manager, "_cleanup_member_record") as cleanup,
+                    patch.object(manager, "_stop_recorded_member") as cleanup,
                     patch.object(manager, "stop") as stop,
                     patch("dev_cluster.subprocess.Popen") as launch,
                     self.assertRaisesRegex(ValueError, "REINA_BOT_TOKEN"),
@@ -319,23 +330,25 @@ class DevClusterManagerTests(unittest.TestCase):
                 stop.assert_not_called()
                 launch.assert_not_called()
 
-    def test_repl_recovers_from_malformed_quoted_commands(self) -> None:
-        manager = Mock(members=self.settings.members)
+    def test_invalid_commands_do_not_stop_the_cluster(self) -> None:
+        manager = Mock(spec=DevClusterManager)
+        manager.status_lines.return_value = ()
         printer = _RecordingPrinter()
-        with patch("builtins.input", side_effect=["start 'reina", "quit"]):
+        with patch("builtins.input", side_effect=["start 'reina", "quit portal", "status", "quit"]):
             self.assertEqual(_run_repl(manager, printer), 0)
-        self.assertTrue(any(line.startswith("Error:") for line in printer.lines))
-        manager.stop_all.assert_called_once_with()
+        self.assertEqual(sum(line.startswith("Error:") for line in printer.lines), 2)
+        manager.status_lines.assert_called_once_with()
+        manager.stop_all.assert_not_called()
 
     def test_start_all_only_starts_configured_members(self) -> None:
         for reina_token in (None, "reina-token"):
             with self.subTest(reina_token=reina_token):
-                env = dict(self.base_env)
+                env = dict(_BASE_ENV)
                 if reina_token is not None:
                     env["REINA_BOT_TOKEN"] = reina_token
                 settings = settings_from_environment(env=env, env_file=Path(".env"))
                 manager = DevClusterManager(base_env=env, settings=settings)
-                with patch.object(manager, "start") as start:
+                with patch.object(manager, "_wait_for_authority"), patch.object(manager, "start") as start:
                     manager.start_all()
                 self.assertEqual(
                     [invocation.args[0] for invocation in start.call_args_list],
@@ -344,79 +357,233 @@ class DevClusterManagerTests(unittest.TestCase):
                     + [ClusterMember.PORTAL],
                 )
 
+    def test_start_and_restart_all_wait_for_yuki_before_clients(self) -> None:
+        for restart in (False, True):
+            printer = _RecordingPrinter()
+            manager = DevClusterManager(base_env=_BASE_ENV, settings=_SETTINGS, printer=printer)
+            launches: list[ClusterMember] = []
+            responses = iter([requests.ConnectionError(), False, True])
+
+            def probe(path: str, *, timeout: float) -> dict[str, bool]:
+                self.assertEqual(launches, [ClusterMember.YUKI])
+                self.assertEqual(path, AUTHORITY_HEALTH_PATH)
+                self.assertGreater(timeout, 0)
+                response = next(responses)
+                if isinstance(response, Exception):
+                    raise response
+                return {"ready": response, "user_settings_revision_checks": True}
+
+            with (
+                self.subTest(restart=restart),
+                patch.object(manager, "restart" if restart else "start", side_effect=launches.append),
+                patch("dev_cluster.AuthorityClient.get_json", side_effect=probe) as health,
+                patch("dev_cluster.sleep"),
+            ):
+                manager.start_all(restart=restart)
+                self.assertEqual(health.call_count, 3)
+                self.assertEqual(tuple(launches), manager.members)
+                self.assertFalse(printer.lines)
+
+    def test_authority_timeout_warns_and_still_starts_clients(self) -> None:
+        printer = _RecordingPrinter()
+        manager = DevClusterManager(base_env=_BASE_ENV, settings=_SETTINGS, printer=printer)
+        with (
+            patch.object(manager, "start") as start,
+            patch("dev_cluster.AuthorityClient.get_json", side_effect=requests.Timeout),
+            patch("dev_cluster.monotonic", side_effect=[0, 0, 60, 60]),
+            patch("dev_cluster.sleep"),
+        ):
+            manager.start_all()
+        self.assertEqual(start.call_count, len(manager.members))
+        self.assertIn("Continuing startup", printer.lines[-1])
+
+    def test_status_and_stop_ignore_recycled_pids_and_other_process_groups(self) -> None:
+        member = ClusterMember.PORTAL
+        manager = self.manager
+        record = ClusterProcessRecord(member, 4321, 123.0)
+        with (
+            patch("dev_cluster.psutil.Process") as process,
+            patch("dev_cluster.os.getpgid", return_value=record.pid, create=True) as group,
+            patch("dev_cluster.os.killpg", create=True) as killpg,
+        ):
+            process.return_value.create_time.return_value = record.created_at
+            manager._write_process_record(record)
+            self.assertIn("portal running pid=4321 (unmanaged)", manager.status_lines())
+            for timestamp, pgid in ((124.0, record.pid), (record.created_at, 9999)):
+                process.return_value.create_time.return_value = timestamp
+                group.return_value = pgid
+                manager._write_process_record(record)
+                self.assertIn("portal stopped", manager.status_lines())
+                manager.stop(member)
+                self.assertIsNone(manager._load_process_record(member))
+            killpg.assert_not_called()
+
+    def test_late_exit_cannot_clear_or_restart_a_replacement(self) -> None:
+        member = ClusterMember.PORTAL
+        manager = self.manager
+        process = Mock(pid=1111)
+        process.wait.return_value = DEV_CLUSTER_RESTART_EXIT_CODE
+        with (
+            patch("dev_cluster.threading.Thread"),
+            patch("dev_cluster.subprocess.Popen", return_value=process) as launch,
+        ):
+            manager.start(member)
+            replacement = ClusterProcessRecord(member, process.pid, 124.0)
+            manager._write_process_record(replacement)
+            manager._watch_exit(manager._processes[member])
+            self.assertEqual(manager._load_process_record(member), replacement)
+            launch.assert_called_once()
+
     def test_stop_reports_unavailable_process_group_support(self) -> None:
-        manager = DevClusterManager(base_env=self.base_env, settings=self.settings, printer=_RecordingPrinter())
+        manager = self.manager
         with (
             patch("dev_cluster.os.killpg", None, create=True),
             self.assertRaisesRegex(NotImplementedError, "POSIX process groups"),
         ):
-            manager._terminate_process_group(member=ClusterMember.PORTAL, pid=4321)
+            manager._terminate_process_group(ClusterProcessRecord(ClusterMember.PORTAL, 4321, 123.0))
 
-    def test_stop_uses_recorded_stale_process_when_member_is_untracked(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            printer = _RecordingPrinter()
-            manager = DevClusterManager(base_env=self.base_env, settings=self.settings, printer=printer)
-            record = ClusterProcessRecord(member=ClusterMember.PORTAL, pid=4321)
+    def test_shutdown_attempts_every_stop_after_a_failure(self) -> None:
+        with (
+            patch.object(self.manager, "stop", side_effect=[OSError("busy")] + [None] * (len(ClusterMember) - 1)) as stop,
+            self.assertRaisesRegex(OSError, "busy"),
+        ):
+            self.manager.stop_all()
+        self.assertEqual([call.args[0] for call in stop.call_args_list], list(reversed(tuple(ClusterMember))))
 
-            with patch("dev_cluster._STATE_DIRECTORY", Path(temp_dir)):
-                manager._write_process_record(record)
-                with (
-                    patch.object(manager, "_pid_exists", side_effect=[True, False]),
-                    patch("dev_cluster.os.killpg") as killpg_mock,
-                ):
-                    manager.stop(ClusterMember.PORTAL)
+    def test_stop_all_blocks_restart_requests_from_members_still_waiting_to_stop(self) -> None:
+        process = Mock(pid=2222)
+        process.wait.return_value = DEV_CLUSTER_RESTART_EXIT_CODE
+        process.poll.return_value = DEV_CLUSTER_RESTART_EXIT_CODE
+        member = ClusterMember.YUKI
+        original_stop = self.manager.stop
 
-        killpg_mock.assert_called_once_with(4321, signal.SIGTERM)
-        self.assertIn("Stopping stale portal process group (pid 4321).", printer.lines)
+        def stop(target: ClusterMember) -> None:
+            if target is ClusterMember.PORTAL:
+                self.manager._watch_exit(self.manager._processes[member])
+            original_stop(target)
 
-    def test_start_cleans_stale_record_before_launching_new_process(self) -> None:
-        with TemporaryDirectory() as temp_dir:
-            printer = _RecordingPrinter()
-            manager = DevClusterManager(base_env=self.base_env, settings=self.settings, printer=printer)
-            stale_record = ClusterProcessRecord(member=ClusterMember.PORTAL, pid=1111)
-            fake_process = SimpleNamespace(pid=2222, stdout=[], poll=lambda: None)
-            fake_thread = SimpleNamespace(start=lambda: None)
+        with (
+            patch("dev_cluster.threading.Thread"),
+            patch("dev_cluster.subprocess.Popen", return_value=process) as launch,
+            patch.object(self.manager, "stop", side_effect=stop),
+        ):
+            self.manager.start(member)
+            self.manager.stop_all()
+            launch.assert_called_once()
+            self.assertIsNone(self.manager._load_process_record(member))
 
-            with patch("dev_cluster._STATE_DIRECTORY", Path(temp_dir)):
-                manager._write_process_record(stale_record)
-                with (
-                    patch.object(manager, "_pid_exists", side_effect=[True, True, False]),
-                    patch("dev_cluster.os.killpg") as killpg_mock,
-                    patch("dev_cluster.subprocess.Popen", return_value=fake_process),
-                    patch("dev_cluster.threading.Thread", return_value=fake_thread),
-                ):
-                    manager.start(ClusterMember.PORTAL)
-                next_record = manager._load_process_record(ClusterMember.PORTAL)
+    def test_unconfirmed_kill_preserves_record_and_prevents_duplicate_launch(self) -> None:
+        record = ClusterProcessRecord(ClusterMember.PORTAL, 4321, 123.0)
+        self.manager._write_process_record(record)
+        with (
+            patch("dev_cluster._STOP_TIMEOUT_SECONDS", 0),
+            patch("dev_cluster._KILL_TIMEOUT_SECONDS", 0),
+            patch.object(ClusterProcessRecord, "is_running", return_value=True),
+            patch("dev_cluster.os.killpg") as killpg,
+            patch("dev_cluster.subprocess.Popen") as launch,
+            self.assertRaisesRegex(TimeoutError, "still running"),
+        ):
+            self.manager.start(record.member)
+        launch.assert_not_called()
+        self.assertEqual(killpg.call_args_list, [call(record.pid, signal.SIGTERM), call(record.pid, signal.SIGKILL)])
+        self.assertEqual(self.manager._load_process_record(record.member), record)
 
-        killpg_mock.assert_called_once_with(1111, signal.SIGTERM)
-        self.assertIsNotNone(next_record)
-        assert next_record is not None
-        self.assertEqual(next_record.pid, 2222)
-        self.assertIn("Found stale portal process from an earlier run (pid 1111); stopping it.", printer.lines)
+    def test_stop_uses_recorded_process_when_member_is_untracked(self) -> None:
+        record = ClusterProcessRecord(ClusterMember.PORTAL, 4321, 123.0)
+        self.manager._write_process_record(record)
+        with (
+            patch.object(ClusterProcessRecord, "is_running", side_effect=[True, False]),
+            patch("dev_cluster.os.killpg") as killpg,
+        ):
+            self.manager.stop(record.member)
+        killpg.assert_called_once_with(record.pid, signal.SIGTERM)
+        self.assertIsNone(self.manager._load_process_record(record.member))
 
-    def test_process_exiting_during_start_does_not_leave_a_stale_record(self) -> None:
-        with TemporaryDirectory() as temporary:
-            manager = DevClusterManager(base_env=self.base_env, settings=self.settings, printer=_RecordingPrinter())
-            process = SimpleNamespace(pid=2222, stdout=[], poll=lambda: 1)
-            thread = Mock()
-            thread.start.side_effect = lambda: manager._clear_process_record(ClusterMember.PORTAL, expected_pid=2222)
-            with (
-                patch("dev_cluster._STATE_DIRECTORY", Path(temporary)),
-                patch("dev_cluster.subprocess.Popen", return_value=process),
-                patch("dev_cluster.threading.Thread", return_value=thread),
-            ):
-                manager.start(ClusterMember.PORTAL)
-                self.assertIsNone(manager._load_process_record(ClusterMember.PORTAL))
+    def test_start_replaces_an_unmanaged_process(self) -> None:
+        stale = ClusterProcessRecord(ClusterMember.PORTAL, 1111, 123.0)
+        self.manager._write_process_record(stale)
+        with (
+            patch.object(ClusterProcessRecord, "is_running", side_effect=[True, False]),
+            patch("dev_cluster.os.killpg") as killpg,
+            patch("dev_cluster.subprocess.Popen", return_value=Mock(pid=2222)),
+            patch("dev_cluster.threading.Thread"),
+        ):
+            self.manager.start(stale.member)
+        killpg.assert_called_once_with(stale.pid, signal.SIGTERM)
+        self.assertEqual(self.manager._load_process_record(stale.member), ClusterProcessRecord(stale.member, 2222, 123.0))
+
+    def test_failed_launch_reaps_the_child_and_clears_its_record(self) -> None:
+        member = ClusterMember.PORTAL
+        process = Mock(pid=2222)
+        with (
+            patch("dev_cluster.subprocess.Popen", return_value=process),
+            patch("dev_cluster.threading.Thread") as thread,
+        ):
+            thread.return_value.start.side_effect = RuntimeError("thread unavailable")
+            with self.assertRaisesRegex(RuntimeError, "thread unavailable"):
+                self.manager.start(member)
+        process.kill.assert_called_once_with()
+        process.wait.assert_called_once_with()
+        self.assertNotIn(member, self.manager._processes)
+        self.assertIsNone(self.manager._load_process_record(member))
 
     def test_debug_mode_adds_project_debug_argument_to_member_commands(self) -> None:
         manager = DevClusterManager(
-            base_env=self.base_env,
-            settings=self.settings,
+            base_env=_BASE_ENV,
+            settings=_SETTINGS,
             command=("python", "main.py"),
             debug=True,
         )
 
         self.assertEqual(manager._command, ("python", "main.py", "-debug"))
+
+    def test_requested_restart_replaces_only_the_exiting_member(self) -> None:
+        for member in ClusterMember:
+            env = {**_BASE_ENV, "REINA_BOT_TOKEN": "reina-token"}
+            manager = DevClusterManager(
+                base_env=env, settings=settings_from_environment(env=env, env_file=None), printer=_RecordingPrinter()
+            )
+            first = Mock(pid=1111)
+            replacement = Mock(pid=2222)
+            replacement.poll.return_value = None
+            with (
+                self.subTest(member=member),
+                patch("dev_cluster.threading.Thread"),
+                patch("dev_cluster.subprocess.Popen", side_effect=[first, replacement]) as launch,
+            ):
+                manager.start(member)
+                with patch.dict(os.environ, launch.call_args.kwargs["env"], clear=True):
+                    first.wait.return_value = process_restart_exit_code()
+                self.assertEqual(first.wait.return_value, DEV_CLUSTER_RESTART_EXIT_CODE)
+                manager._watch_exit(manager._processes[member])
+                self.assertEqual(launch.call_count, 2)
+                self.assertEqual(launch.call_args_list[0], launch.call_args_list[1])
+                self.assertEqual(manager._load_process_record(member), ClusterProcessRecord(member, replacement.pid, 123.0))
+                self.assertIn(f"{member.value:<6} running pid=2222", manager.status_lines())
+
+    def test_normal_exit_failure_and_manual_stop_do_not_relaunch(self) -> None:
+        member = ClusterMember.PORTAL
+        for code in (0, 1, -signal.SIGTERM, DEV_CLUSTER_RESTART_EXIT_CODE):
+            manager = self.manager
+            process = Mock(pid=1111)
+            process.poll.return_value = None if code == DEV_CLUSTER_RESTART_EXIT_CODE else code
+            process.wait.return_value = code
+            with (
+                self.subTest(code=code),
+                patch("dev_cluster.threading.Thread"),
+                patch("dev_cluster.subprocess.Popen", return_value=process) as launch,
+                patch.object(manager, "_terminate_process_group") as terminate,
+            ):
+                manager.start(member)
+                running = manager._processes[member]
+                if code == DEV_CLUSTER_RESTART_EXIT_CODE:
+                    terminate.side_effect = lambda _: manager._watch_exit(running)
+                    manager.stop(member)
+                    terminate.assert_called_once()
+                else:
+                    manager._watch_exit(running)
+                launch.assert_called_once()
+                self.assertIsNone(manager._load_process_record(member))
 
 
 class DevClusterArgumentTests(unittest.TestCase):
@@ -433,25 +600,103 @@ class DevClusterArgumentTests(unittest.TestCase):
         self.assertTrue(args.no_start)
 
 
-class DevClusterSignalHandlerTests(unittest.TestCase):
-    def test_install_signal_handlers_stops_all_processes_on_sigterm(self) -> None:
-        manager = Mock()
-        printer = _RecordingPrinter()
-        handlers: dict[int, object] = {}
+def test_real_members_keep_their_own_restart_state(tmp_path: Path) -> None:
+    """Run two short-lived members with the same working directory and no Discord access."""
+    env = {
+        "BOT_TOKEN": "test",
+        "ERIN_BOT_TOKEN": "test",
+        "DATA_AUTHORITY_TOKEN": "test",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+    script = """
+from datetime import datetime
+import os
+import restart_state as state
 
-        def _capture(signum: int, handler: object) -> None:
-            handlers[signum] = handler
+member = os.environ['BOT_PROFILE']
+if not state.PENDING_PROCESS_RESTART_KIND_PATH.exists():
+    state.mark_pending_process_restart(state.RestartKind.MANUAL_BOT)
+    state.RESTART_MESSAGE_PATH.write_text(member)
+    raise SystemExit(state.process_restart_exit_code())
+assert state.record_process_start(datetime.now()).kind == state.RestartKind.MANUAL_BOT
+assert state.RESTART_MESSAGE_PATH.read_text() == member
+"""
+    finished = {member: Event() for member in (ClusterMember.YUKI, ClusterMember.ERIN)}
 
-        with patch("dev_cluster.signal.signal", side_effect=_capture):
-            _install_signal_handlers(manager, printer)
+    class Printer(_RecordingPrinter):
+        def process_line(self, member: ClusterMember, line: str) -> None:
+            super().process_line(member, line)
+            if line.startswith("exited with code"):
+                finished[member].set()
 
-        handler = handlers[int(signal.SIGTERM)]
+    printer = Printer()
+    manager = DevClusterManager(
+        base_env=env, settings=settings_from_environment(env=env, env_file=None),
+        command=(sys.executable, "-c", script), cwd=tmp_path, printer=printer,
+    )
+    with patch("dev_cluster._STATE_DIRECTORY", tmp_path / "records"):
+        try:
+            for member in finished:
+                manager.start(member)
+            for member, event in finished.items():
+                assert event.wait(5), printer.lines
+                assert f"{member.value}:exited with code 0" in printer.lines, printer.lines
+                assert manager._load_process_record(member) is None
+            assert len(list(tmp_path.rglob("restart_type_sentinel.json"))) == len(finished)
+        finally:
+            manager.stop_all()
+
+
+class DevClusterLifecycleTests(unittest.TestCase):
+    @cached_property
+    def manager(self) -> Mock:
+        return Mock(spec=DevClusterManager)
+
+    def setUp(self) -> None:
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("dev_cluster._STATE_DIRECTORY", root))
+        self.enterContext(patch("dev_cluster._ConsolePrinter", return_value=_RecordingPrinter()))
+        self.enterContext(patch("dev_cluster.merged_environment", return_value=_BASE_ENV))
+        self.enterContext(patch("dev_cluster.DevClusterManager", self.manager))
+        self.enterContext(patch("dev_cluster.signal.signal"))
+
+    def test_second_launcher_exits_before_start_or_cleanup_and_lock_is_reusable(self) -> None:
+        def second_launch(_prompt: str) -> str:
+            for args in ([], ["--no-start"]):
+                self.assertEqual(main(args), 1)
+            self.manager.assert_called_once()
+            self.manager.return_value.stop_all.assert_not_called()
+            return "quit"
+
+        with patch("builtins.input", side_effect=second_launch):
+            self.assertEqual(main([]), 0)
+        self.manager.return_value.start_all.assert_called_once_with()
+        self.manager.return_value.stop_all.assert_called_once_with()
+        with patch("builtins.input", side_effect=EOFError):
+            self.assertEqual(main(["--no-start"]), 0)
+        self.assertEqual(self.manager.return_value.stop_all.call_count, 2)
+
+    def test_signal_during_start_unwinds_before_stopping_members(self) -> None:
+        signals = self.enterContext(patch("dev_cluster.signal.signal"))
+
+        def interrupt() -> None:
+            handlers = dict(invocation.args for invocation in signals.call_args_list)
+            try:
+                handlers[signal.SIGTERM](signal.SIGTERM, None)
+            finally:
+                self.manager.return_value.stop_all.assert_not_called()
+
+        self.manager.return_value.start_all.side_effect = interrupt
         with self.assertRaises(SystemExit) as context:
-            handler(int(signal.SIGTERM), None)
+            main([])
+        self.assertEqual(context.exception.code, 128 + signal.SIGTERM)
+        self.manager.return_value.stop_all.assert_called_once_with()
 
-        self.assertEqual(context.exception.code, 128 + int(signal.SIGTERM))
-        manager.stop_all.assert_called_once_with()
-        self.assertIn("SIGTERM received; stopping all processes.", printer.lines)
+    def test_start_failure_still_cleans_up_partial_cluster(self) -> None:
+        self.manager.return_value.start_all.side_effect = OSError("launch failed")
+        with self.assertRaisesRegex(OSError, "launch failed"):
+            main([])
+        self.manager.return_value.stop_all.assert_called_once_with()
 
 
 if __name__ == "__main__":

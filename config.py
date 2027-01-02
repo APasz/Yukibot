@@ -3,7 +3,8 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
@@ -42,6 +43,7 @@ from logging_support import (
     MachineJsonFormatter as MachineJsonFormatter,
     SessionRotatingFileHandler as SessionRotatingFileHandler,
 )
+from restart_state import DEV_CLUSTER_MEMBER_DIRECTORY
 from restart_targets import RestartTarget, validate_restart_interval
 from standard_drink_definitions import (
     COUNTRY_BEVERAGE_DEFAULTS as COUNTRY_BEVERAGE_DEFAULTS,
@@ -623,6 +625,8 @@ def is_config_collection(value: object) -> TypeGuard[Iterable[object]]:
 
 
 class PersistedRestartState(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
     auto_start_apps: tuple[str, ...] = Field(default_factory=tuple)
 
     @model_validator(mode="before")
@@ -1235,15 +1239,41 @@ def save_bot_configuration(path: Path, bot_config: BotConfiguration) -> None:
     write_json_object(path, bot_config.model_dump(mode="json", by_alias=True))
 
 
+_restart_state_lock = Lock()
+
+
+@contextmanager
+def edit_restart_state(path: Path) -> Generator[PersistedRestartState]:
+    """Keep pending restores local to the restarting bot even when dev bots share configuration."""
+    with _restart_state_lock:
+        if DEV_CLUSTER_MEMBER_DIRECTORY is None:
+            bot_config = load_bot_configuration(path)
+            previous = bot_config.restart_state.auto_start_apps
+            yield bot_config.restart_state
+            if bot_config.restart_state.auto_start_apps != previous:
+                save_bot_configuration(path, bot_config)
+            return
+
+        pending = DEV_CLUSTER_MEMBER_DIRECTORY / "restore_apps.json"
+        try:
+            state = PersistedRestartState.model_validate_json(pending.read_bytes())
+        except FileNotFoundError:
+            state = PersistedRestartState()
+        previous = state.auto_start_apps
+        yield state
+        if state.auto_start_apps == previous:
+            return
+        if not state.auto_start_apps:
+            pending.unlink(missing_ok=True)
+        else:
+            pending.parent.mkdir(parents=True, exist_ok=True)
+            write_json_object(pending, state.model_dump(mode="json"))
+
+
 def save_restart_auto_start_apps(path: Path, app_names: tuple[str, ...]) -> tuple[str, ...]:
-    """Persist the apps to restore while retaining the rest of a node configuration."""
-    bot_config = load_bot_configuration(path)
-    restart_state = PersistedRestartState(auto_start_apps=app_names)
-    if bot_config.restart_state == restart_state:
-        return restart_state.auto_start_apps
-    bot_config.restart_state = restart_state
-    save_bot_configuration(path, bot_config)
-    return restart_state.auto_start_apps
+    with edit_restart_state(path) as state:
+        state.auto_start_apps = app_names
+        return state.auto_start_apps
 
 
 def save_discord_settings(path: Path, settings: DiscordSettings) -> DiscordSettings:

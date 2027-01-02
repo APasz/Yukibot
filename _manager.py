@@ -1331,31 +1331,18 @@ class App_Manager(metaclass=config.Singleton):
         return config.save_restart_auto_start_apps(self._bot_configuration_path, tuple(resolved_names))
 
     def _remove_restart_auto_start_app(self, app_name: str) -> None:
-        bot_config = self._load_bot_configuration()
         app_name_key = app_name.casefold()
-        next_auto_start_apps = tuple(
-            configured_name
-            for configured_name in bot_config.restart_state.auto_start_apps
-            if configured_name.casefold() != app_name_key
-        )
-        if next_auto_start_apps == bot_config.restart_state.auto_start_apps:
-            return
-        bot_config.restart_state = bot_config.restart_state.model_copy(
-            update={"auto_start_apps": next_auto_start_apps}
-        )
-        config.save_bot_configuration(self._bot_configuration_path, bot_config)
+        with config.edit_restart_state(self._bot_configuration_path) as state:
+            state.auto_start_apps = tuple(name for name in state.auto_start_apps if name.casefold() != app_name_key)
 
     def set_running_restart_auto_start_apps(self) -> tuple[str, ...]:
         return self.set_restart_auto_start_apps(self.running_apps())
 
     def consume_restart_auto_start_apps(self) -> tuple[str, ...]:
-        bot_config = self._load_bot_configuration()
-        auto_start_apps = bot_config.restart_state.auto_start_apps
-        if not auto_start_apps:
-            return ()
-        bot_config.restart_state = bot_config.restart_state.model_copy(update={"auto_start_apps": ()})
-        config.save_bot_configuration(self._bot_configuration_path, bot_config)
-        return auto_start_apps
+        with config.edit_restart_state(self._bot_configuration_path) as state:
+            pending = state.auto_start_apps
+            state.auto_start_apps = ()
+            return pending
 
     @property
     def _default_config_path(self) -> Path:

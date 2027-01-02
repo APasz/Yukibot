@@ -11,12 +11,14 @@ from host_platform import IS_POSIX, IS_WINDOWS
 if TYPE_CHECKING:
     class _PosixLocks(Protocol):
         LOCK_EX: int
+        LOCK_NB: int
         LOCK_UN: int
 
         def flock(self, fd: int, operation: int, /) -> None: ...
 
     class _WindowsLocks(Protocol):
         LK_LOCK: int
+        LK_NBLCK: int
         LK_UNLCK: int
 
         def locking(self, fd: int, mode: int, nbytes: int, /) -> None: ...
@@ -31,12 +33,13 @@ else:
 
 
 @contextmanager
-def exclusive_file_lock(path: Path) -> Generator[None]:
+def exclusive_file_lock(path: Path, *, blocking: bool = True) -> Generator[None]:
     """Lock a stable sidecar file across processes, including atomic data-file replacements."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as lock_file:
         if IS_POSIX:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(lock_file.fileno(), flags)
             try:
                 yield
             finally:
@@ -46,7 +49,12 @@ def exclusive_file_lock(path: Path) -> Generator[None]:
                 lock_file.write(b"\0")
                 lock_file.flush()
             lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+            except PermissionError as error:
+                if blocking:
+                    raise
+                raise BlockingIOError(f"Lock already held: {path}") from error
             try:
                 yield
             finally:

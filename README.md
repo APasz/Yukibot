@@ -92,7 +92,7 @@ BeamMP selects an official Linux build for the node’s architecture. It prefers
 
 Factorio derives its supported platforms, native download target, and executable path from one build table. Linux/ARM64 uses the official `linux-arm64` headless release and `bin/arm64/factorio`; Linux/x86_64 retains `linux64` and `bin/x64/factorio`. Server startup, fresh-world generation, updates, and verification use that same selection. Updates download the exact version reported by release metadata and check for the expected binary in staging before changing installed files. Native ARM64 execution still needs a host smoke test; the package layout has been checked against the official archive.
 
-Frontend builds use `uv` to select Python, POSIX ownership imports are deferred until a game needs them, and dev-cluster PID checks use `psutil.pid_exists`. Archive imports, exports, and Modrinth download metadata share Windows-safe name validation. Generated frontend contracts use consistent LF line endings.
+Frontend builds use `uv` to select Python, POSIX ownership imports are deferred until a game needs them, and the dev cluster checks process identity with `psutil`. Archive imports, exports, and Modrinth download metadata share Windows-safe name validation. Generated frontend contracts use consistent LF line endings.
 
 Before removing the startup blocker, the remaining work includes:
 
@@ -642,6 +642,9 @@ After building the frontend, run `BOT_PROFILE=yuki YUKIBOT_SETTINGS_BROWSER=1 uv
 - Downloadable mods may define `client_pack.policy` as `required` (the default), `optional`, or `alternative`. Optional mods start selected in the client-pack dialog.
 - Alternative mods must share a non-empty `client_pack.choice_group`; every group requires at least two mods and exactly one entry with `client_pack.default_choice` set to `true`.
 - For local multi-node testing, use `uv run python dev_cluster.py`. It launches Yuki, Erin, and Portal as separate processes with local loopback ports and gives you `start` / `stop` / `restart` controls in one terminal. It requires `YUKI_BOT_TOKEN` (or `BOT_TOKEN`) and `ERIN_BOT_TOKEN`; set `REINA_BOT_TOKEN` to include Reina. The legacy aliases `BOT_TOKEN_ERIN` and `BOT_TOKEN_REINA` are accepted by both the launcher and `reset_gcmds.py`, with the preferred names taking precedence in the launcher. Node API ports default to `8082` for Yuki, `8083` for Erin, and `8084` for Reina; override them with `DEV_CLUSTER_<PROFILE>_NODE_API_PORT`. Each bot supports `<PROFILE>_STARTED_CHANNEL`, falling back to the shared `STARTED_CHANNEL`. Add `--debug` to enable project debug logging for every member.
+- The launcher starts Yuki first and waits up to five seconds for its authority service before starting the other members. This also applies to `start all` and `restart all`. If the check fails, the launcher warns and continues. Manual and scheduled restart requests relaunch only the requesting member. Crashes and explicit stops leave it stopped. Each dev member stores its restart markers and pending app restores under `.yukibot/dev-cluster/<profile>/`. Dev bots ignore the shared restore list in `configuration.json`.
+- Only one launcher can run at a time, including with `--no-start`. If an interrupted launcher leaves a member running, `status` shows it as unmanaged. Use `start <name>` to replace it. The launcher checks the recorded PID, creation time and process group before signalling it. Stop older launchers before upgrading because their records lack creation times.
+- Dev bots share `apps/<scope>/instances.json` and the installation directory. An app installed on one node appears on the others when they reload. Run or edit a shared installation from one node at a time.
 
 All other bot profiles act as clients.
 

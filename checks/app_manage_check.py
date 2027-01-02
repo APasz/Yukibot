@@ -3058,6 +3058,28 @@ class AppManageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(consumed, ("minecraft_alpha",))
         self.assertEqual(cleared.restart_state.auto_start_apps, ())
 
+    def test_dev_bots_consume_only_their_own_pending_restores(self) -> None:
+        root = Path(self.enterContext(TemporaryDirectory()))
+        shared = root / "configuration.json"
+        manager = object.__new__(App_Manager)
+        manager._bot_configuration_path = shared
+        config.save_restart_auto_start_apps(shared, ("production",))
+        original = shared.read_bytes()
+
+        with patch.object(config, "DEV_CLUSTER_MEMBER_DIRECTORY", root / "yuki"):
+            saved = config.save_restart_auto_start_apps(shared, ("foo", " foo ", "bar"))
+            self.assertEqual(saved, ("foo", "bar"))
+        with patch.object(config, "DEV_CLUSTER_MEMBER_DIRECTORY", root / "erin"):
+            self.assertEqual(manager.consume_restart_auto_start_apps(), ())
+            config.save_restart_auto_start_apps(shared, ("bar", "baz"))
+            manager._remove_restart_auto_start_app("BAR")
+        with patch.object(config, "DEV_CLUSTER_MEMBER_DIRECTORY", root / "yuki"):
+            self.assertEqual(manager.consume_restart_auto_start_apps(), ("foo", "bar"))
+            self.assertEqual(manager.consume_restart_auto_start_apps(), ())
+        with patch.object(config, "DEV_CLUSTER_MEMBER_DIRECTORY", root / "erin"):
+            self.assertEqual(manager.consume_restart_auto_start_apps(), ("baz",))
+        self.assertEqual(shared.read_bytes(), original)
+
     def test_set_running_restart_auto_start_apps_clears_stale_value_when_no_app_running(self) -> None:
         with TemporaryDirectory() as temp_dir:
             config_path = Path(temp_dir) / "configuration.json"

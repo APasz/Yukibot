@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import subprocess
-import sys
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,7 +17,13 @@ import config
 from _json_data import decode_json
 from _manager import App_Manager
 from config import Singleton
-from restart_state import mark_pending_process_restart, process_restart_kind
+from restart_state import (
+    RESTART_MESSAGE_PATH,
+    SILENT_RESTART_PATH,
+    mark_pending_process_restart,
+    process_restart_exit_code,
+    process_restart_kind,
+)
 
 log = logging.getLogger(__name__)
 _IGNORED_SYSTEM_MOUNTPOINTS = frozenset({"/boot", "/boot/efi", "/efi"})
@@ -752,7 +757,7 @@ async def restart(
         bot_name = config.NAME
 
     if silent:
-        Path("silent_restart").touch()
+        SILENT_RESTART_PATH.touch()
         await ctx.respond(f"Restarting {restart_type}", flags=hikari.MessageFlag.EPHEMERAL)
     else:
         await bot.update_presence(
@@ -761,7 +766,7 @@ async def restart(
         )
 
         message_id = await ctx.respond(f"{bot_name} is restarting the {restart_type}.")
-        Path("restart_message_id").write_text(f"{ctx.channel_id}:{message_id}")
+        RESTART_MESSAGE_PATH.write_text(f"{ctx.channel_id}:{message_id}", encoding="utf-8")
         await asyncio.sleep(0.1)
 
     await _finish_restart(restart_sys=restart_sys, ctx=ctx)
@@ -782,7 +787,7 @@ async def scheduled_restart(
     restart_sys = restart_kind == "system"
     mark_pending_process_restart(process_restart_kind(scheduled=scheduled, restart_sys=restart_sys))
     if silent:
-        Path("silent_restart").touch()
+        SILENT_RESTART_PATH.touch()
     await _prepare_restart(manager=manager)
     try:
         await bot.update_presence(
@@ -814,7 +819,7 @@ async def scheduled_restart(
                 xcp,
             )
         else:
-            Path("restart_message_id").write_text(f"{int(message_channel_id)}:{message.id}")
+            RESTART_MESSAGE_PATH.write_text(f"{int(message_channel_id)}:{message.id}", encoding="utf-8")
             await asyncio.sleep(0.1)
     await _finish_restart(restart_sys=restart_sys, ctx=None)
 
@@ -847,7 +852,7 @@ async def _finish_restart(
     try:
         if restart_sys:
             reboot_host()
-        sys.exit(1)
+        raise SystemExit(process_restart_exit_code())
     except Exception:
         log.exception("Failed to reboot system" if restart_sys else "Failed to restart bot")
         if ctx is not None:

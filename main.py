@@ -76,8 +76,11 @@ from relay_notices import (
     render_system_notice_text,
 )
 from restart_state import (
+    RESTART_MESSAGE_PATH,
+    SILENT_RESTART_PATH,
     RestartKind,
     mark_pending_process_restart_if_missing,
+    process_restart_exit_code,
     record_process_start,
     record_voice_restart,
 )
@@ -433,7 +436,7 @@ async def _run_portal() -> None:
                 cleanup.callback(loop.remove_signal_handler, signum)
         await stop_event.wait()
     if restart_requested:
-        raise SystemExit(1)
+        raise SystemExit(process_restart_exit_code())
 
 
 async def _refresh_portal_remote_state(acl: Access_Control) -> None:
@@ -1058,20 +1061,18 @@ def _run() -> None:
         if synced_name_count:
             log.info(f"Synced {synced_name_count} cached member identities on startup")
 
-        silent = Path("silent_restart")
-        if config.STARTED_CHANNEL and not silent.exists():
+        if config.STARTED_CHANNEL and not SILENT_RESTART_PATH.exists():
             startup_notice = _build_startup_notice(
                 auto_launch=restart_auto_launch,
                 startup_disabled_lines=app_manager.startup_disabled_notice_lines(),
                 error_lines=tuple(starting_xcp),
             )
             await _post_started_channel_notice(bot, startup_notice, error_context="STARTED MESSAGE")
-        silent.unlink(missing_ok=True)
+        SILENT_RESTART_PATH.unlink(missing_ok=True)
 
-        rmid_file = Path("restart_message_id")
-        if rmid_file.exists():
-            chan_id, mess_id = rmid_file.read_text().strip().split(":")
-            rmid_file.unlink()
+        if RESTART_MESSAGE_PATH.exists():
+            chan_id, mess_id = RESTART_MESSAGE_PATH.read_text(encoding="utf-8").strip().split(":")
+            RESTART_MESSAGE_PATH.unlink()
             mess = await resolutator.message(int(mess_id), int(chan_id))
             if mess:
                 await mess.edit(f"{mess.content or ''} ...Done! :D")
@@ -1110,7 +1111,7 @@ def _run() -> None:
                 maintenance_restart_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await maintenance_restart_task
-        is_silent_restart = config.IS_RESTARTING and Path("silent_restart").exists()
+        is_silent_restart = config.IS_RESTARTING and SILENT_RESTART_PATH.exists()
         if not config.STARTED_CHANNEL or is_silent_restart:
             return
         shutdown_notice = _build_shutdown_notice(started_at=start_time, now=datetime.now())

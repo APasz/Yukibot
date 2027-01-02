@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from _thread import RLock
 from collections.abc import Mapping
@@ -12,10 +13,36 @@ from logging import Logger
 from pathlib import Path
 from typing import cast
 
+from bot_profiles import BotProfileName
+
 log: Logger = logging.getLogger(__name__)
 
-PROCESS_RESTART_STATE_PATH: Path = Path("restart_type_sentinel.json")
-PENDING_PROCESS_RESTART_KIND_PATH: Path = Path("pending_restart_type_sentinel.json")
+DEV_CLUSTER_RESTART_ENV = "YUKIBOT_DEV_CLUSTER_RESTART"
+DEV_CLUSTER_RESTART_EXIT_CODE = 75
+
+
+def _dev_cluster_enabled() -> bool:
+    return os.getenv(DEV_CLUSTER_RESTART_ENV) == "1"
+
+
+def _dev_cluster_directory() -> Path | None:
+    if not _dev_cluster_enabled():
+        return None
+    member = BotProfileName(os.environ["BOT_PROFILE"])
+    return Path(".yukibot", "dev-cluster", member.value)
+
+
+DEV_CLUSTER_MEMBER_DIRECTORY = _dev_cluster_directory()
+_RESTART_DIRECTORY = DEV_CLUSTER_MEMBER_DIRECTORY or Path()
+PROCESS_RESTART_STATE_PATH = _RESTART_DIRECTORY / "restart_type_sentinel.json"
+PENDING_PROCESS_RESTART_KIND_PATH = _RESTART_DIRECTORY / "pending_restart_type_sentinel.json"
+SILENT_RESTART_PATH = _RESTART_DIRECTORY / "silent_restart"
+RESTART_MESSAGE_PATH = _RESTART_DIRECTORY / "restart_message_id"
+
+
+def process_restart_exit_code() -> int:
+    """Keep the service manager's failure exit unless the dev launcher opts in."""
+    return DEV_CLUSTER_RESTART_EXIT_CODE if _dev_cluster_enabled() else 1
 
 
 class RestartKind(StrEnum):
@@ -175,4 +202,5 @@ def _read_json_object(path: Path) -> Mapping[str, object] | None:
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{json.dumps(payload, sort_keys=True)}\n", encoding="utf-8")

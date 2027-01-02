@@ -676,7 +676,12 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
         )
         mod_web.stop.assert_awaited_once_with()
 
-    async def test_portal_process_action_exits_main_process_with_failure(self) -> None:
+    async def test_portal_process_action_signals_the_active_launcher(self) -> None:
+        for enabled, code in (("0", 1), ("1", restart_state.DEV_CLUSTER_RESTART_EXIT_CODE)):
+            with self.subTest(code=code), patch.dict(os.environ, {restart_state.DEV_CLUSTER_RESTART_ENV: enabled}):
+                await self._assert_portal_restart_exit(code)
+
+    async def _assert_portal_restart_exit(self, code: int) -> None:
         restart_handler: Callable[[main.NodeSystemAction, bool, bool], None] = Mock()
         mod_web = Mock()
 
@@ -703,7 +708,7 @@ class MainHelpersTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(SystemExit) as raised:
                 await main._run_portal()
 
-            self.assertEqual(raised.exception.code, 1)
+            self.assertEqual(raised.exception.code, code)
             self.assertTrue(config.IS_RESTARTING)
 
         mod_web.stop.assert_awaited_once_with()
