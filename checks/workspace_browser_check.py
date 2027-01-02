@@ -7480,6 +7480,17 @@ def test_settings_toolbar_keeps_filters_together_at_tablet_width(workspace_previ
     assert_connected(source, *filters, divider=1)
 
 
+def _slider_grips(track: Locator, count: Literal[1, 2]) -> Locator:
+    from playwright.sync_api import expect
+
+    grips = track.locator(".grip")
+    expect(grips).to_have_count(count)
+    for grip in grips.all():
+        expect(grip).to_have_css("height", "17px")
+        expect(grip).to_have_css("scale", "1 -1")
+    return grips
+
+
 @pytest.mark.parametrize(
     ("width", "touch", "control_height", "row_height"),
     [(320, True, 44, 88), (680, False, 44, 88), (690, False, 36, 36), (1024, True, 44, 44)],
@@ -7511,9 +7522,8 @@ def test_settings_align_single_line_controls(
 
         exact = xp.get_by_role("textbox")
         assert_connected(track, exact)
-        grip = track.locator(".grip")
-        expect(grip).to_have_css("height", "10px")
-        expect(grip).to_have_css("width", "16px")
+        grip = _slider_grips(track, 1)
+        expect(grip).to_have_css("width", "36px")
         assert track.evaluate("""track => {
             const fade = getComputedStyle(track, '::before');
             const label = track.querySelector('.value-caption').getBoundingClientRect();
@@ -7559,6 +7569,14 @@ def test_settings_duration_range_shares_the_track_with_both_captions(
     maximum.fill("135")
     expect(caption).to_have_text("1h 15m – 2h 15m")
     assert caption.evaluate("el => el.scrollWidth <= el.clientWidth")
+    grips = _slider_grips(track, 2)
+    before = grips.first.bounding_box()
+    maximum.fill("115")
+    left, right = (grip.bounding_box() for grip in grips.all())
+    assert before and left and right
+    assert left["width"] == right["width"] < before["width"]
+    assert left["x"] + left["width"] < right["x"]
+    assert left["x"] + left["width"] / 2 == pytest.approx(before["x"] + before["width"] / 2, abs=0.5)
 
 
 def test_settings_duration_select_keeps_conversion(workspace_preview: str, page: Page) -> None:
@@ -7946,14 +7964,14 @@ def test_settings_drag_and_separate_equal_handles(workspace_preview: str, page: 
     bounds = track.bounding_box()
     assert bounds
     y = bounds["y"] + bounds["height"] / 2
-    grips = track.locator(".grip")
-    expect(grips).to_have_count(2)
+    grips = _slider_grips(track, 2)
     first = grips.first.bounding_box()
     assert first
     thumb = first["width"]
     assert track.evaluate("""track => {
         const fade = getComputedStyle(track, '::before');
-        return fade.maskComposite.startsWith('intersect') && fade.marginLeft === fade.marginRight;
+        return fade.opacity === '0.3' && fade.maskComposite.startsWith('intersect') &&
+            fade.marginLeft === fade.marginRight;
     }""")
     lower = row.get_by_role("slider", name="Minimum")
     start, end = cast(list[int], lower.evaluate("el => [+el.min, +el.max]"))

@@ -159,7 +159,7 @@
 </script>
 
 <span
-  class="toggle-rail"
+  class="toggle-rail control-rail"
   class:choice={selected !== undefined}
   class:visiting={visitor}
   class:dragging={preview !== undefined}
@@ -171,11 +171,11 @@
 >
   <span class="thumb">
     {#if selected === undefined || marker}
-      <span class="mark" class:pin={marker === 'pin'}
+      <span class="rail-marker mark" class:pin={marker === 'pin'}
         ><Icon name={marker ?? (active ? 'check' : 'close')} /></span
       >
     {:else if !visitor || keystone}
-      <span class="stone"></span>
+      <span class="rail-marker stone"></span>
     {/if}
     {#if visitor}
       <svg
@@ -211,7 +211,6 @@
     --rail-fill: var(--toggle-inactive, color-mix(in srgb, var(--mod-muted), var(--mod-dim)));
     --active: var(--toggle-accent, var(--mod-accent));
     --ink: var(--mod-text);
-    --wash: color-mix(in srgb, var(--rail-fill) 18%, var(--rail-surface));
     position: absolute;
     inset: auto 0 0;
     height: var(--rail-height);
@@ -267,27 +266,13 @@
   .second {
     left: calc(2 * var(--slot));
   }
-  .mark,
-  .stone {
-    position: absolute;
-    bottom: 0;
+  .rail-marker {
     left: 50%;
     transform: translateX(-50%);
-    width: min(36px, 92%);
-    height: 17px;
+    width: min(var(--control-marker-width), 92%);
     display: grid;
     justify-items: center;
-    background: var(--rail-surface);
-    clip-path: polygon(0 0, 100% 0, 70% 100%, 30% 100%);
     color: var(--ink);
-  }
-  .mark::before,
-  .stone::before {
-    content: '';
-    position: absolute;
-    inset: 0 4px 2px;
-    clip-path: inherit;
-    background: var(--wash);
   }
   .stone::before {
     inset: 1px 6px 3px;

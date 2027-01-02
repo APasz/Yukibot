@@ -114,11 +114,10 @@
 
 <!-- A direct mouse listener keeps Chromium from redirecting edge taps to adjoining inputs. -->
 <div
-  class="track"
+  class="track control-rail"
   role="presentation"
   class:dual
   class:spectrum
-  class:annotated={!!caption}
   class:filled={!spectrum && start !== undefined && end !== undefined && end > start}
   class:unavailable={!domain}
   data-tooltip={!domain ? 'Slider unavailable. Enter an exact value.' : undefined}
@@ -160,7 +159,12 @@
       }}
     />
     {#if !offScale}
-      <span aria-hidden="true" class="grip" class:lower={dual && index === 0}></span>
+      <span
+        aria-hidden="true"
+        class="grip"
+        class:rail-marker={!spectrum}
+        class:lower={dual && index === 0}
+      ></span>
     {/if}
   {/each}
   {#if caption !== undefined}
@@ -170,13 +174,15 @@
 
 <style>
   .track {
-    --thumb: var(--slider-grip-width, 16px);
+    --min-grip: 16px;
+    --thumb: var(--slider-grip-width, clamp(var(--min-grip), 30%, var(--control-marker-width)));
     --rail: var(--slider-rail-height, var(--control-rail-height));
     --travel: calc(100% - var(--thumb));
     --left: 0px;
     --right: calc(var(--thumb) / 2 + var(--travel) * (1 - var(--end)));
     --highlight: color-mix(in srgb, var(--mod-accent), white 38%);
-    --handle: color-mix(in srgb, var(--mod-accent), white 74%);
+    --rail-surface: var(--mod-card-2);
+    --rail-fill: var(--mod-accent);
     position: relative;
     display: grid;
     align-items: center;
@@ -242,6 +248,7 @@
     mask-composite: intersect;
   }
   .spectrum {
+    --thumb: var(--slider-grip-width, var(--min-grip));
     --rail: var(--slider-rail-height, 12px);
     --handle: white;
     --hue: hsl(calc(var(--end) * 1turn) 100% 50%);
@@ -280,33 +287,48 @@
     pointer-events: none;
   }
   .grip {
-    position: absolute;
-    bottom: 0;
-    right: calc(var(--right) - var(--thumb) / 2);
+    left: calc(100% - var(--right));
+    translate: -50% 0;
     width: var(--thumb);
-    height: var(--rail);
-    background: var(--handle);
-    border-inline: 2px solid var(--mod-bg);
     pointer-events: none;
   }
   .lower {
-    right: auto;
-    left: calc(var(--left) - var(--thumb) / 2);
+    left: var(--left);
   }
-  .grip::before {
+  /* Narrow only the visible markers, keeping drag travel and hit areas stable. */
+  @supports (width: abs(1px)) {
+    .dual .grip {
+      --span: calc(var(--travel) * abs(var(--end, 1) - var(--start, 0)));
+      width: min(var(--thumb), max(var(--min-grip), var(--span) * 0.75));
+    }
+  }
+  .rail-marker {
+    scale: 1 -1;
+    color: var(--mod-accent-text);
+  }
+  .rail-marker::after {
     content: '';
     position: absolute;
-    inset: 2px auto 2px calc(50% - 2px);
-    width: 2px;
-    border-inline: 1px solid var(--mod-bg);
+    inset: 3px auto auto calc(50% - 3px);
+    height: 8px;
+    width: 6px;
+    box-sizing: border-box;
+    border-inline: 2px solid;
+  }
+  .spectrum .grip {
+    position: absolute;
+    bottom: 0;
+    height: var(--rail);
+    background: var(--handle);
+    border-inline: 2px solid var(--mod-bg);
   }
   .spectrum .grip::before {
+    content: '';
+    position: absolute;
     inset: 2px;
-    width: auto;
-    border: 0;
     background: var(--hue);
   }
-  .track:not(.annotated) .grip::after {
+  .spectrum .grip::after {
     content: '';
     position: absolute;
     inset: auto 0 100%;
@@ -315,8 +337,8 @@
     background: var(--handle);
   }
   .value-caption {
-    margin-bottom: var(--rail);
-    padding: 2px 5px;
+    margin-bottom: var(--control-marker-height);
+    padding: 1px 5px;
     min-width: 0;
     text-align: center;
     font-size: 0.75rem;
@@ -335,7 +357,11 @@
   }
   input:focus-visible + .grip {
     --handle: var(--mod-text);
+    --wash: var(--mod-accent-text);
+    color: var(--mod-bg);
     z-index: 1;
+  }
+  .spectrum input:focus-visible + .grip {
     box-shadow: 0 0 0 2px var(--mod-text);
   }
   @media (forced-colors: active) {
@@ -346,6 +372,8 @@
       --mod-border-hot: GrayText;
       --mod-accent: Highlight;
       --mod-text: CanvasText;
+      --mod-accent-text: CanvasText;
+      --wash: Canvas;
       --highlight: Highlight;
       --handle: CanvasText;
       color: CanvasText;

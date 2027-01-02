@@ -7,6 +7,8 @@
   --panel-padding: 16px;
   --control-height: 40px;
   --control-rail-height: 10px;
+  --control-marker-width: 36px;
+  --control-marker-height: 17px;
   --selection-checked-weight: 700;
   --transparency-grid: repeating-conic-gradient(#888 0% 25%, #ddd 0% 50%) 0 / 12px 12px;
   --ui-font:
@@ -735,6 +737,23 @@ main {
   80% {
     transform: translateX(3px);
   }
+}
+.control-rail {
+  --wash: color-mix(in srgb, var(--rail-fill) 18%, var(--rail-surface));
+}
+.rail-marker {
+  position: absolute;
+  bottom: 0;
+  height: var(--control-marker-height);
+  background: var(--rail-surface);
+  clip-path: polygon(0 0, 100% 0, 70% 100%, 30% 100%);
+}
+.rail-marker::before {
+  content: '';
+  position: absolute;
+  inset: 0 4px 2px;
+  clip-path: inherit;
+  background: var(--wash);
 }
 /* Leave room for the recessed marker above the rail. */
 .latch,
