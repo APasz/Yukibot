@@ -90,7 +90,7 @@ def test_avatar_actions_follow_utility_access_and_preserve_unavailable_choices(s
         "Home", *(link.label for link in config_data.identity.utilities),
     ]
     assert config_data.identity.avatar_link == next(
-        link for link in config_data.identity.utilities if link.label == "Aliases"
+        link for link in config_data.identity.utilities if link.label == "Profile"
     )
     payload = config_data.profile.model_dump(mode="json")
     plate = cast(dict[str, object], payload["values"]["user_plate"])
@@ -139,7 +139,7 @@ def test_avatar_options_refresh_when_access_changes_during_edit(settings: Settin
         page = browser.new_page(base_url=base_url, extra_http_headers=AUTH)
         page.goto("/mod-web/settings")
         action = page.get_by_role("combobox", name="Avatar action")
-        aliases = action.get_by_role("option", name="Aliases", exact=True)
+        aliases = action.get_by_role("option", name="Profile", exact=True)
         avatar = page.locator(".account-identity")
         save = page.get_by_role("button", name="Save changes")
         country = page.get_by_label("Country", exact=True)
@@ -154,7 +154,7 @@ def test_avatar_options_refresh_when_access_changes_during_edit(settings: Settin
         page.set_extra_http_headers(AUTH)
         country.select_option("JP")
         save.click()
-        expect(avatar).to_have_attribute("href", "/aliases")
+        expect(avatar).to_have_attribute("href", "/profile")
         expect(aliases).to_be_enabled()
         expect(action).to_have_value("aliases")
 
@@ -173,9 +173,9 @@ def test_avatar_navigation_and_dialog_follow_saved_action(settings: SettingsFixt
         avatar = page.locator(".account-identity")
         save = page.get_by_role("button", name="Save changes")
         expect(action).to_have_value("aliases")
-        expect(avatar).to_have_attribute("href", "/aliases")
+        expect(avatar).to_have_attribute("href", "/profile")
         action.select_option("home")
-        expect(avatar).to_have_attribute("href", "/aliases")
+        expect(avatar).to_have_attribute("href", "/profile")
         page.get_by_role("button", name="Discard changes").click()
         expect(action).to_have_value("aliases")
         action.select_option("unit_converter")
@@ -614,7 +614,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
         ):
             page.reload()
             nav = page.get_by_role("navigation", name="Account and utilities", exact=True)
-            account = nav.get_by_role("link", name="Account · Visitor · Aliases", exact=True)
+            account = nav.get_by_role("link", name="Account · Visitor · Profile", exact=True)
             expect(account).to_have_text("Visitor")
             history = nav.get_by_role("button", name="Notification history", exact=True)
             menu = nav.get_by_label("Utilities", exact=True)
@@ -622,7 +622,7 @@ def check_account_toolbar(page: Page, width: int, settings: SettingsFixture) -> 
             page.keyboard.press("Shift+Tab")
             expect(account).to_be_focused()
             tooltip = nav.get_by_role("tooltip")
-            expect(tooltip).to_have_text(f"Discord · Finch\nAlias · {alias}\n→ Aliases")
+            expect(tooltip).to_have_text(f"Discord · Finch\nAlias · {alias}\n→ Profile")
             expect(tooltip).to_be_in_viewport(ratio=1)
             page.keyboard.press("Escape")
             expect(tooltip).not_to_be_visible()
@@ -734,7 +734,7 @@ def check_colour_picker(page: Page, width: int) -> None:
     expect(picker).to_be_in_viewport(ratio=1)
     if width == 1440:
         page.locator(".account-identity").hover()
-        expect(page.get_by_role("tooltip")).to_have_text("Finch\n→ Aliases")
+        expect(page.get_by_role("tooltip")).to_have_text("Finch\n→ Profile")
         expect(picker).to_be_visible()
         picker.hover()
         expect(page.get_by_role("tooltip")).not_to_be_visible()

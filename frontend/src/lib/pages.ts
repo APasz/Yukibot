@@ -13,6 +13,7 @@ export type StandalonePageName =
   | 'home'
   | 'about'
   | 'aliases'
+  | 'users'
   | 'installer'
   | 'mirrors'
   | 'network'
@@ -53,6 +54,8 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (path.startsWith('/mod-web/dev/error/')) return 'status';
   if (path === SIGN_IN_PATH || path === '/auth/error') return 'signin';
   if (path === '/auth/about') return 'about';
+  if (path === '/users' || path === '/mod-web/users') return 'users';
+  if (path === '/profile' || path === '/mod-web/profile') return 'aliases';
   if (path === '/aliases' || path === '/mod-web/aliases') return 'aliases';
   if (path === '/app-installer' || path === '/mod-web/app-installer') return 'installer';
   if (path === '/mod-web/mirrors') return 'mirrors';
@@ -60,7 +63,9 @@ export function resolvePage(pathname: string, search: string): PageName {
   if (path !== '/mod-web/frontend') return 'network';
 
   const preview = new URLSearchParams(search).get('page');
+  if (preview === 'profile') return 'aliases';
   return preview === 'monitor' ||
+    preview === 'users' ||
     preview === 'home' ||
     preview === 'about' ||
     preview === 'aliases' ||

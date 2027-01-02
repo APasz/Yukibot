@@ -193,6 +193,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Directory */
+        get: operations["list_users"];
+        put?: never;
+        /** Update */
+        post: operations["update_user"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{profile_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["user_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/about/config": {
         parameters: {
             query?: never;
@@ -2714,6 +2749,11 @@ export interface components {
             /** Avatar */
             avatar: string;
         };
+        /**
+         * AccountState
+         * @enum {string}
+         */
+        AccountState: "active" | "disabled" | "blocked";
         ActionUrl: string;
         /** AddRecipe */
         AddRecipe: {
@@ -2759,6 +2799,11 @@ export interface components {
             is_manual: boolean;
             values: components["schemas"]["AliasValues"];
             revision: components["schemas"]["AliasRevision"] | null;
+            /**
+             * Read Only
+             * @default false
+             */
+            read_only: boolean;
         };
         AliasRevision: string;
         /** AliasSaveRequest */
@@ -4054,6 +4099,43 @@ export interface components {
             id: components["schemas"]["Identifier"];
         };
         Dimension: number;
+        /** DirectoryEntry */
+        DirectoryEntry: {
+            /** Profile Id */
+            profile_id: number;
+            /** Revision */
+            revision: number;
+            /** Discord Id */
+            discord_id: string | null;
+            /** Avatar Hash */
+            avatar_hash: string | null;
+            /** Label */
+            label: string;
+            /** Aliases */
+            aliases: string[];
+            /** Accounts */
+            accounts: components["schemas"]["LinkedID"][];
+            level: components["schemas"]["Power_Level"];
+            state: components["schemas"]["AccountState"];
+            /** Manual */
+            manual: boolean;
+            /** Unresolved */
+            unresolved: boolean;
+            /** First Seen */
+            first_seen: number | null;
+            /** Last Seen */
+            last_seen: number | null;
+            /** Last Login */
+            last_login: number | null;
+            /** Last Game */
+            last_game: number | null;
+            /** Note */
+            note: string;
+            /** Requests */
+            requests: components["schemas"]["LinkRequest"][];
+            /** Actions */
+            actions: components["schemas"]["ProfileAction"][];
+        };
         /**
          * DiscordActivityField
          * @enum {string}
@@ -4414,6 +4496,12 @@ export interface components {
              */
             kind: "frontend";
         };
+        /** GameAccount */
+        GameAccount: {
+            provider: components["schemas"]["GameProvider"];
+            /** Identifier */
+            identifier: string;
+        };
         /**
          * GameDeathKind
          * @enum {string}
@@ -4424,6 +4512,8 @@ export interface components {
          * @enum {string}
          */
         GameProgressKind: "advancement" | "goal" | "challenge" | "achievement" | "research" | "generic";
+        /** @enum {string} */
+        GameProvider: "steam" | "minecraft";
         /** GenerationApply */
         GenerationApply: {
             revision: components["schemas"]["FactorioGenerationRevision"];
@@ -5143,6 +5233,28 @@ export interface components {
             opacity: components["schemas"]["Fraction"];
             channel?: components["schemas"]["Channel"] | null;
             attribution?: components["schemas"]["Attribution"] | null;
+        };
+        /** LinkRequest */
+        LinkRequest: {
+            /** Request Id */
+            request_id: number;
+            /** Source Id */
+            source_id: number;
+            /** Player */
+            player: string;
+            account: components["schemas"]["GameAccount"];
+        };
+        /** LinkedID */
+        LinkedID: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "discord" | "platform" | "game";
+            /** Provider */
+            provider: string;
+            /** Identifier */
+            identifier: string;
         };
         LoaderVersion: string;
         LocalPath: string;
@@ -6431,7 +6543,7 @@ export interface components {
          * @description Actions a user may pin beside their account identity.
          * @enum {string}
          */
-        ModWebUserPlateAction: "mirrors" | "install_app" | "settings" | "network_diagnostics" | "standard_drinks" | "currency" | "discord_time" | "unit_converter" | "aliases" | "about" | "log_out";
+        ModWebUserPlateAction: "mirrors" | "install_app" | "settings" | "network_diagnostics" | "standard_drinks" | "currency" | "discord_time" | "unit_converter" | "aliases" | "users" | "about" | "log_out";
         /**
          * ModWebUserPlateSettings
          * @description Saved selection and presentation of utility actions on the user plate.
@@ -8143,6 +8255,11 @@ export interface components {
             disabled: boolean;
             action: components["schemas"]["PowerAction"] | null;
         };
+        /**
+         * Power_Level
+         * @enum {integer}
+         */
+        Power_Level: 0 | 5 | 10 | 20 | 30 | 40;
         /** PreviewApp */
         PreviewApp: {
             /**
@@ -8287,8 +8404,28 @@ export interface components {
             connect_ms: components["schemas"]["ProbeDuration"] | null;
             after_response_ms: components["schemas"]["ProbeDuration"] | null;
         };
+        /**
+         * ProfileAction
+         * @enum {string}
+         */
+        ProfileAction: "level" | "note" | "disable" | "enable" | "reset" | "approve" | "reject" | "block" | "unblock" | "delete";
         /** @enum {string} */
         ProfileBackend: "Steam" | "EOS";
+        /** ProfileChange */
+        ProfileChange: {
+            profile_id: components["schemas"]["ProfileID"];
+            /** Revision */
+            revision: number;
+            action: components["schemas"]["ProfileAction"];
+            level?: components["schemas"]["Power_Level"] | null;
+            /** Note */
+            note?: string | null;
+            /** Section */
+            section?: string | null;
+            request_id?: components["schemas"]["ProfileID"] | null;
+            /** Exclude */
+            exclude?: components["schemas"]["LinkedID"][];
+        };
         /** ProfileConflict */
         ProfileConflict: {
             save_id: components["schemas"]["ProfileSaveId"];
@@ -8300,6 +8437,16 @@ export interface components {
             /** Replacement Allowed */
             replacement_allowed: boolean;
         };
+        /** ProfileHistory */
+        ProfileHistory: {
+            /** Time */
+            time: number;
+            /** Actor */
+            actor: string | null;
+            /** Description */
+            description: string;
+        };
+        ProfileID: number;
         /** ProfileIdentity */
         ProfileIdentity: {
             backend: components["schemas"]["ProfileBackend"];
@@ -9877,6 +10024,18 @@ export interface components {
             /** Critical */
             critical: number;
         };
+        /** UserDirectory */
+        UserDirectory: {
+            actor_level: components["schemas"]["Power_Level"];
+            /** Users */
+            users: components["schemas"]["DirectoryEntry"][];
+            /** Levels */
+            levels: {
+                [key: string]: components["schemas"]["Power_Level"];
+            };
+            /** Sections */
+            sections: string[];
+        };
         /** UserSettingsActionOption */
         UserSettingsActionOption: {
             value: components["schemas"]["ModWebUserPlateAction"];
@@ -9935,6 +10094,11 @@ export interface components {
             avatar_actions: components["schemas"]["AvatarActionOption"][];
             /** Changed */
             changed: boolean;
+        };
+        /** UsersPage */
+        UsersPage: {
+            identity: components["schemas"]["BrowserIdentity"];
+            directory: components["schemas"]["UserDirectory"];
         };
         /** ValidationError */
         ValidationError: {
@@ -10539,6 +10703,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AliasSaveResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_users: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsersPage"];
+                };
+            };
+        };
+    };
+    update_user: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileChange"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserDirectory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    user_history: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileHistory"][];
                 };
             };
             /** @description Validation Error */

@@ -38,6 +38,7 @@ from node_api.mod import (
 from node_api.settings import NodeSettingWriteRequest
 from node_auth import NodeApiScope
 from web_api.about_routes import create_about_router
+from web_api.users_routes import create_users_router
 from web_api.aliases_routes import create_aliases_router
 from web_api.app_installer_routes import create_app_installer_router
 from web_api.artwork_routes import create_artwork_router
@@ -308,6 +309,7 @@ class ModWebRoutesMixin(
         ))
         app.include_router(create_status_router(self.status_recovery))
         app.include_router(create_aliases_router(self))
+        app.include_router(create_users_router(self))
         app.include_router(create_user_settings_router(self))
         app.include_router(create_standard_drinks_router(self))
         app.include_router(create_currency_router(self))

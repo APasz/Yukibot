@@ -74,6 +74,9 @@ class ModWebDashboardBackend:
     def user_settings_for(self, *, user_id: int, refresh: bool = False) -> ModWebUserSettings:
         return self._user_settings.get(user_id=user_id, refresh=refresh)
 
+    def invalidate_user_settings(self) -> None:
+        self._user_settings.invalidate()
+
     def save_user_settings(
         self, *, user_id: int, settings: ModWebUserSettings, expected_revision: str | None = None,
     ) -> bool:

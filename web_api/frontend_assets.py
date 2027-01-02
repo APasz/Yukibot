@@ -20,7 +20,7 @@ ASSET_PREFIX = _FRONTEND_PREFIX + "assets/"
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 ASSET_MANIFEST = "asset-manifest.json"
 type Entry = Literal[
-    "About", "Aliases", "App", "AppInstaller", "Chat", "Home", "Mirrors", "Monitor", "Settings", "Signin", "Workspace",
+    "About", "Aliases", "App", "AppInstaller", "Chat", "Home", "Mirrors", "Monitor", "Settings", "Signin", "Users", "Workspace",
 ]
 type Asset = Annotated[str, Field(pattern=r"^assets/[A-Za-z0-9_.-]+\.(js|css)$")]
 

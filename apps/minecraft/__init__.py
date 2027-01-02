@@ -20,6 +20,7 @@ import hikari
 
 import identity
 import config
+import profile_service
 from _async_utils import run_blocking, run_blocking_owned
 from _discord import (
     App_Bound,
@@ -3043,6 +3044,8 @@ class Players:
         if player in self._players:
             return
         self._players.add(player)
+        if uuid := self._player_uuids.get(self._player_key(player)):
+            profile_service.track_player("minecraft", uuid, player)
         if self.app.relay_notice_player_joined_enabled is False:
             return
         relay_player_id = _resolve_minecraft_player_user_id(player, app=self.app)
@@ -3089,6 +3092,8 @@ class Players:
         if not normalised_player or not normalised_uuid:
             return
         self._player_uuids[self._player_key(normalised_player)] = normalised_uuid
+        if normalised_player in self._players:
+            profile_service.track_player("minecraft", normalised_uuid, normalised_player)
 
     def has_seen(self, player: str) -> bool:
         player_key = self._player_key(player)

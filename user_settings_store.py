@@ -23,6 +23,7 @@ class ModWebUserSettingsStore:
     """Persistent, authority-aware storage for per-user mod-web preferences."""
 
     def __init__(self, path: Path | None = None) -> None:
+        self._store = authority_service.profile_store if path is None else None
         self._path: Path = path or config.USER_SETTINGS
         self._lock: RLock = authority_service.USER_SETTINGS_LOCK
         self._loaded = False
@@ -31,6 +32,8 @@ class ModWebUserSettingsStore:
 
     def get(self, *, user_id: int, refresh: bool = False) -> ModWebUserSettings:
         validated_user_id: int = validate_user_settings_user_id(user_id)
+        if self._store:
+            return self._store.user_preferences(validated_user_id, refresh=refresh)
         if refresh:
             self.refresh()
         elif not self._loaded:
@@ -68,11 +71,18 @@ class ModWebUserSettingsStore:
                 self._settings_by_user_id = saved
                 self._loaded = True
                 return (
-                    user_settings_revision(validated_user_id, settings) != expected_revision
+                    authority_service.settings_revision(validated_user_id, settings) != expected_revision
                     if expected_revision is not None
                     else current != settings
                 )
 
+            if self._store:
+                return self._store.save_preferences(
+                    validated_user_id,
+                    settings,
+                    expected_revision,
+                    generation=authority_service.access.generation(validated_user_id),
+                )
             with authority_service.user_settings_transaction(self._path):
                 self.refresh()
                 current = self._settings_by_user_id.get(validated_user_id, DEFAULT_USER_SETTINGS)
@@ -95,6 +105,9 @@ class ModWebUserSettingsStore:
         with self._lock:
             if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
                 self._settings_by_user_id = authority_service.load_remote_user_settings(self._path)
+            elif self._store:
+                self._store.invalidate_preferences()
+                return
             else:
                 # Atomic replacement changes the inode even for same-size edits in one clock tick.
                 try:
@@ -110,6 +123,14 @@ class ModWebUserSettingsStore:
                     self._settings_by_user_id = loaded
                 self._file_identity = identity
             self._loaded = True
+
+    def invalidate(self) -> None:
+        if self._store:
+            self._store.invalidate_preferences()
+            return
+        with self._lock:
+            self._loaded = False
+            self._file_identity = None
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:

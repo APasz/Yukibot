@@ -1,26 +1,18 @@
-
 import logging
 from collections.abc import Iterable, Mapping
-from enum import IntEnum
 from pathlib import Path
+from threading import Lock
 from typing import Literal, overload
 
 import authority_service
 import config
 from _audit import audit_log
 from _authority import AuthorityResource
-from _json_data import is_dict, is_integer, is_list, parse_unsigned_int
+from _json_data import is_integer
+from profile_models import Power_Level as Power_Level
+from profile_models import AccessSnapshot, RoleCodec
 
 log = logging.getLogger(__name__)
-
-
-class Power_Level(IntEnum):
-    guest = 0
-    visitor = 5
-    user = 10
-    admin = 20
-    sudo = 30
-    root = 40
 
 
 ARTWORK_WRITE_ACCESS = Power_Level.admin
@@ -32,7 +24,7 @@ RECIPE_WRITE_ACCESS = Power_Level.sudo
 WORKSHOP_WRITE_ACCESS = Power_Level.sudo
 
 
-class Access_Control:
+class Access_Control(RoleCodec):
     LvL = Power_Level
     _DEV_BYPASS_USER_IDS: dict[Power_Level, int] = {
         Power_Level.guest: 9_000_000_000_000_000_001,
@@ -42,84 +34,18 @@ class Access_Control:
         Power_Level.sudo: 9_000_000_000_000_000_004,
         Power_Level.root: 9_000_000_000_000_000_005,
     }
-    _LEVEL_ALIASES: dict[str, Power_Level] = {
-        **Power_Level.__members__,
-        "guests": Power_Level.guest,
-        "visitors": Power_Level.visitor,
-        "users": Power_Level.user,
-        "admins": Power_Level.admin,
-        "sudoers": Power_Level.sudo,
-        "roots": Power_Level.root,
-    }
-    _LEGACY_NUMERIC_LEVELS: dict[int, Power_Level] = {
-        0: Power_Level.guest,
-        1: Power_Level.user,
-        2: Power_Level.sudo,
-        3: Power_Level.root,
-    }
-    _ORDERED_LEVELS = tuple(Power_Level)
-    _WRITABLE_LEVELS = tuple(level for level in Power_Level if level is not Power_Level.guest)
 
     def __init__(self, pointer: Path | None = None):
         if pointer is None and config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
             self.pointer = authority_service.authority_cache_path(AuthorityResource.USERS)
         else:
-            self.pointer = pointer or Path("users.json")
-        self._roles: dict[int, Power_Level] = {}
+            self.pointer = pointer or config.FILE_USERS
+        self._managed = pointer is None
+        self._snapshot = AccessSnapshot()
+        self._reload_lock = Lock()
+        self._loaded = False
         self._guests_enabled = getattr(config, "GUESTS_ALLOWED", True)
         self.reload()
-
-    @classmethod
-    def parse_level(cls, value: object) -> Power_Level | None:
-        if isinstance(value, str):
-            value = value.strip().casefold()
-            if value in cls._LEVEL_ALIASES:
-                return cls._LEVEL_ALIASES[value]
-        numeric = parse_unsigned_int(value)
-        if numeric is None:
-            return None
-        try:
-            return Power_Level(numeric)
-        except ValueError:
-            return cls._LEGACY_NUMERIC_LEVELS.get(numeric)
-
-    @classmethod
-    def _parse_roles(cls, raw: object) -> tuple[dict[int, Power_Level], tuple[str, ...]]:
-        if not is_dict(raw):
-            raise TypeError(f"Authority users payload must be a JSON object, got {type(raw).__name__}")
-
-        problems: set[str] = set()
-        roles: dict[int, Power_Level] = {}
-        for lvl_key, ids in raw.items():
-            lvl = cls.parse_level(lvl_key)
-            if lvl is None:
-                problems.add(f"Unknown level {lvl_key!r}: skipping group")
-                continue
-            if not is_list(ids):
-                problems.add(f"Level {lvl_key!r} should map to a list, got {type(ids).__name__}: skipping")
-                continue
-
-            for entry in ids:
-                uid = parse_unsigned_int(entry.strip() if isinstance(entry, str) else entry)
-                if uid is None:
-                    problems.add(f"Bad user id {entry!r} under {lvl_key!r}: skipping")
-                    continue
-
-                prev = roles.get(uid)
-                if prev is None or lvl > prev:
-                    if prev is not None and lvl != prev:
-                        problems.add(f"User {uid} listed at {prev.name} and {lvl.name}: taking highest ({lvl.name})")
-                    roles[uid] = lvl
-
-        return roles, tuple(sorted(problems))
-
-    @classmethod
-    def _serializable_roles(cls, roles: dict[int, Power_Level]) -> dict[str, list[int]]:
-        grouped: dict[str, list[int]] = {level.name: [] for level in cls._WRITABLE_LEVELS}
-        for user_id, level in sorted(roles.items()):
-            if level in cls._WRITABLE_LEVELS:
-                grouped[level.name].append(user_id)
-        return grouped
 
     @classmethod
     def _highest_manageable_level(cls, actor_level: Power_Level) -> Power_Level | None:
@@ -151,19 +77,39 @@ class Access_Control:
             return None
         return cls._ORDERED_LEVELS[index - 1]
 
-    def reload(self) -> bool:
-        raw: object = {}
-        try:
-            raw = authority_service.load_authority_json(AuthorityResource.USERS, self.pointer)
-        except Exception as e:
-            log.exception(f"Failed to load permissions from authority/source {self.pointer}: {e}")
-            return False
+    @property
+    def _roles(self) -> dict[int, Power_Level]:
+        return self._snapshot.roles
 
+    @_roles.setter
+    def _roles(self, roles: dict[int, Power_Level]) -> None:
+        self._snapshot = AccessSnapshot(roles, self._snapshot.denied, self._snapshot.generations)
+
+    def _load_snapshot(self) -> AccessSnapshot:
+        if self._managed:
+            if db := authority_service.profile_store:
+                return AccessSnapshot.parse(db.permissions())
+            if authority_service.check_link and config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
+                return authority_service.load_remote_access(allow_cached=not self._loaded)
+        raw = authority_service.load_authority_json(AuthorityResource.USERS, self.pointer)
         roles, problems = self._parse_roles(raw)
-        for p in problems:
-            log.warning(p)
-        self._roles = roles
-        return True
+        for problem in problems:
+            log.warning(problem)
+        return AccessSnapshot(roles)
+
+    def reload(self) -> bool:
+        # A slow periodic refresh must not finish after a newer administrative change.
+        with self._reload_lock:
+            try:
+                snapshot = self._load_snapshot()
+            except Exception:
+                log.exception("Failed to load permissions from %s", self.pointer)
+                return False
+            self._snapshot = snapshot
+            if self._managed:
+                authority_service.access = snapshot
+            self._loaded = True
+            return True
 
     @classmethod
     def dev_bypass_user_id(cls, level: Power_Level) -> int:
@@ -177,25 +123,36 @@ class Access_Control:
                 return level
         return None
 
-    def level_of(self, user_id: int) -> Power_Level:
+    @classmethod
+    def _assigned_level(cls, user_id: int, snapshot: AccessSnapshot) -> Power_Level:
         if not is_integer(user_id):
             raise ValueError("User ID must be an integer.")
-        dev_level = self.dev_bypass_level(user_id)
-        if dev_level is not None:
+        if config.INDEV and (dev_level := cls.dev_bypass_level(user_id)) is not None:
             return dev_level
-        return self._roles.get(int(user_id), Power_Level.guest)
+        return snapshot.roles.get(user_id, Power_Level.guest)
+
+    def level_of(self, user_id: int) -> Power_Level:
+        snapshot = self._snapshot
+        level = self._assigned_level(user_id, snapshot)
+        return Power_Level.guest if user_id in snapshot.denied else level
+
+    def assigned_level(self, user_id: int) -> Power_Level:
+        """A disabled account keeps its place in the management hierarchy."""
+        return self._assigned_level(user_id, self._snapshot)
 
     def can(self, user_id: int, required: Power_Level) -> bool:
-        usr_lvl = self.level_of(user_id)
-        if not self._guests_enabled and usr_lvl == Power_Level.guest:
+        snapshot = self._snapshot
+        if user_id in snapshot.denied or (self._managed and not self._loaded and authority_service.check_link):
             return False
-        return usr_lvl >= required
+        level = self._assigned_level(user_id, snapshot)
+        return level >= required and (self._guests_enabled or level != Power_Level.guest)
 
     def serializable(self) -> Mapping[str, list[int]]:
         return self._serializable_roles(self._roles)
 
     def explicit_roles(self) -> dict[int, Power_Level]:
-        return dict(self._roles)
+        snapshot = self._snapshot
+        return {uid: level for uid, level in snapshot.roles.items() if uid not in snapshot.denied}
 
     def highest_manageable_level(self, actor_user_id: int) -> Power_Level | None:
         return self._highest_manageable_level(self.level_of(actor_user_id))
@@ -209,7 +166,7 @@ class Access_Control:
         if highest_manageable is None:
             return False
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         return current_level <= highest_manageable and current_level < actor_level
 
     def next_promoted_level(self, actor_user_id: int, target_user_id: int) -> Power_Level | None:
@@ -218,7 +175,7 @@ class Access_Control:
         if highest_manageable is None or int(actor_user_id) == int(target_user_id):
             return None
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         next_level = self._next_level(current_level)
         if next_level is None or next_level > highest_manageable:
             return None
@@ -232,7 +189,7 @@ class Access_Control:
         if highest_manageable is None or int(actor_user_id) == int(target_user_id):
             return None
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         previous_level = self._prev_level(current_level)
         if previous_level is None or current_level > highest_manageable:
             return None
@@ -246,7 +203,7 @@ class Access_Control:
         if highest_manageable is None:
             raise PermissionError("You are not allowed to promote users.")
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         next_level = self._next_level(current_level)
         if next_level is None:
             raise ValueError("That user is already at the highest level.")
@@ -257,7 +214,7 @@ class Access_Control:
         if current_level >= actor_level:
             raise PermissionError("You cannot change a user with your own level or higher.")
 
-        self._write_level(target_user_id, next_level)
+        self._write_changes(actor_user_id, {target_user_id: next_level}, {target_user_id: current_level})
         audit_log(
             "security.role_promoted",
             actor_user_id=int(actor_user_id),
@@ -276,7 +233,7 @@ class Access_Control:
         if int(actor_user_id) == int(target_user_id):
             raise PermissionError("You cannot change your own privilege level.")
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         if current_level >= actor_level:
             raise PermissionError("You cannot change a user with your own level or higher.")
         if current_level is Power_Level.visitor:
@@ -284,7 +241,7 @@ class Access_Control:
         if current_level > Power_Level.visitor:
             raise ValueError(f"That user already has {current_level.name.title()} access.")
 
-        self._write_level(target_user_id, Power_Level.visitor)
+        self._write_changes(actor_user_id, {target_user_id: Power_Level.visitor}, {target_user_id: current_level})
         audit_log(
             "security.visitor_granted",
             actor_user_id=int(actor_user_id),
@@ -299,7 +256,7 @@ class Access_Control:
         if highest_manageable is None:
             raise PermissionError("You are not allowed to demote users.")
 
-        current_level = self.level_of(target_user_id)
+        current_level = self.assigned_level(target_user_id)
         previous_level = self._prev_level(current_level)
         if previous_level is None:
             raise ValueError("Guest users cannot be demoted.")
@@ -310,7 +267,7 @@ class Access_Control:
         if current_level >= actor_level:
             raise PermissionError("You cannot change a user with your own level or higher.")
 
-        self._write_level(target_user_id, previous_level)
+        self._write_changes(actor_user_id, {target_user_id: previous_level}, {target_user_id: current_level})
         audit_log(
             "security.role_demoted",
             actor_user_id=int(actor_user_id),
@@ -329,9 +286,9 @@ class Access_Control:
         if not unique_target_ids:
             return ()
 
-        removable: list[int] = []
+        removable: dict[int, Power_Level] = {}
         for target_user_id in unique_target_ids:
-            current_level = self.level_of(target_user_id)
+            current_level = self.assigned_level(target_user_id)
             if current_level is Power_Level.guest:
                 continue
             if target_user_id == int(actor_user_id):
@@ -340,16 +297,12 @@ class Access_Control:
                 continue
             if current_level >= actor_level:
                 continue
-            removable.append(target_user_id)
+            removable[target_user_id] = current_level
 
         if not removable:
             return ()
 
-        next_roles = dict(self._roles)
-        for target_user_id in removable:
-            next_roles.pop(target_user_id, None)
-
-        self._write_roles(next_roles)
+        self._write_changes(actor_user_id, dict.fromkeys(removable, Power_Level.guest), removable)
         audit_log(
             "security.roles_cleared_to_guest",
             actor_user_id=int(actor_user_id),
@@ -357,16 +310,14 @@ class Access_Control:
         )
         return tuple(removable)
 
-    def _write_level(self, target_user_id: int, level: Power_Level) -> None:
-        next_roles = dict(self._roles)
-        if level is Power_Level.guest:
-            next_roles.pop(int(target_user_id), None)
-        else:
-            next_roles[int(target_user_id)] = level
-
-        self._write_roles(next_roles)
-
-    def _write_roles(self, roles: dict[int, Power_Level]) -> None:
+    def _write_changes(
+        self, actor: int, targets: dict[int, Power_Level], expected: dict[int, Power_Level]
+    ) -> None:
+        if self._managed and authority_service.update_levels:
+            authority_service.update_levels(actor, targets, expected)
+            self.reload()
+            return
+        roles = self._roles | targets
         payload = self._serializable_roles(roles)
         saved = authority_service.save_authority_json(AuthorityResource.USERS, self.pointer, payload)
         parsed_roles, problems = self._parse_roles(saved)

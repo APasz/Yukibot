@@ -3,15 +3,28 @@ from __future__ import annotations
 import logging
 import threading
 from _thread import RLock
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
 from requests import HTTPError
 
 import config
+from _authority import (
+    AuthorityClient,
+    AuthorityResource,
+    append_pending,
+    pending_file_lock,
+    read_json_object,
+    read_pending,
+    response_data,
+    write_json_object,
+    write_pending,
+)
 from _errors import require_type
 from file_locking import exclusive_file_lock
+from profile_models import AccessSnapshot, LinkQuery, Power_Level, ProfileEdit
+from profile_store import ProfileStore
 from user_preferences import (
     DEFAULT_USER_SETTINGS,
     USER_SETTINGS_SCHEMA_VERSION,
@@ -24,20 +37,15 @@ from user_preferences import (
     user_settings_revision,
     validate_user_settings_user_id,
 )
-from _authority import (
-    AuthorityClient,
-    AuthorityResource,
-    append_pending,
-    pending_file_lock,
-    read_json_object,
-    read_pending,
-    response_data,
-    write_json_object,
-    write_pending,
-)
 
 log = logging.getLogger("system")
 USER_SETTINGS_LOCK: RLock = threading.RLock()
+
+# Bound at process startup. Standalone file tools can still open explicit legacy files.
+profile_store: ProfileStore | None = None
+access = AccessSnapshot()
+check_link: Callable[[LinkQuery, ProfileEdit | None], None] | None = None
+update_levels: Callable[[int, dict[int, Power_Level], dict[int, Power_Level]], None] | None = None
 
 
 @contextmanager
@@ -59,6 +67,19 @@ _LEGACY_TIMEZONES = {
 }
 
 
+def settings_for_import(payload: Mapping[str, object]) -> dict[int, ModWebUserSettings]:
+    """Convert preferences without changing the files needed for rollback."""
+    users = parse_user_settings_payload(payload)
+    if not payload or payload["version"] == 1:
+        for user_id, zone in _LEGACY_TIMEZONES.items():
+            settings = users.get(user_id, DEFAULT_USER_SETTINGS)
+            current = settings.timestamp
+            if "timezone_name" not in current.model_fields_set:
+                seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
+                users[user_id] = settings.model_copy(update={"timestamp": seeded})
+    return users
+
+
 def upgrade_user_settings() -> None:
     """Upgrade the authority once, preserving every explicitly stored timezone."""
     if config.DATA_AUTHORITY_MODE is not config.DataAuthorityMode.LOCAL:
@@ -66,16 +87,9 @@ def upgrade_user_settings() -> None:
     path = config.USER_SETTINGS
     with user_settings_transaction(path):
         payload = read_json_object(path) if path.exists() else {}
-        users = parse_user_settings_payload(payload)
+        users = settings_for_import(payload)
         if payload.get("version") == USER_SETTINGS_SCHEMA_VERSION:
             return
-        if not payload or payload["version"] == 1:
-            for user_id, zone in _LEGACY_TIMEZONES.items():
-                settings = users.get(user_id, DEFAULT_USER_SETTINGS)
-                current = settings.timestamp
-                if "timezone_name" not in current.model_fields_set:
-                    seeded = ModWebTimestampSettings.model_validate({**current.model_dump(), "timezone_name": zone})
-                    users[user_id] = settings.model_copy(update={"timestamp": seeded})
         if payload:
             # A rollback to the old authority cannot read the upgraded document.
             backup = path.parent / ".yukibot" / f"{path.stem}.v{payload['version']}.json"
@@ -116,15 +130,36 @@ def authority_pending_names_path() -> Path:
     return config.DATA_AUTHORITY_CACHE_DIR / "discord_names.pending.jsonl"
 
 
-def _fetch_remote_payload(resource: AuthorityResource) -> dict[str, object]:
+def fetch_remote_payload(resource: AuthorityResource) -> dict[str, object]:
     client = authority_client()
     if client is None:
         raise RuntimeError("Remote authority client is not configured")
     return response_data(client.get_json(f"/authority/{resource.value}"))
 
 
+def load_remote_access(*, allow_cached: bool) -> AccessSnapshot:
+    """Use a validated disk snapshot only on cold start. Never roll back live permissions."""
+    resource = AuthorityResource.USERS
+    path = authority_cache_path(resource)
+    try:
+        payload = fetch_remote_payload(resource)
+    except HTTPError:
+        raise
+    except OSError:
+        if not allow_cached or not path.exists():
+            raise
+        log.warning("Using cached permissions while Yuki is unavailable.")
+        return AccessSnapshot.parse(read_json_object(path))
+    snapshot = AccessSnapshot.parse(payload)
+    try:
+        write_json_object(path, payload)
+    except OSError:
+        log.warning("Could not cache permissions. Using the current response.", exc_info=True)
+    return snapshot
+
+
 def fetch_remote_resource(resource: AuthorityResource) -> dict[str, object]:
-    payload = _fetch_remote_payload(resource)
+    payload = fetch_remote_payload(resource)
     write_json_object(authority_cache_path(resource), payload)
     return payload
 
@@ -181,7 +216,7 @@ def load_remote_user_settings(local_path: Path) -> dict[int, ModWebUserSettings]
     """Validate fresh settings before replacing the last usable offline snapshot."""
     resource = AuthorityResource.USER_SETTINGS
     try:
-        data = _fetch_remote_payload(resource)
+        data = fetch_remote_payload(resource)
     except OSError as error:
         return parse_user_settings_payload(_fallback_snapshot(resource, local_path, error))
     settings = parse_user_settings_payload(data)
@@ -211,6 +246,10 @@ def save_authority_json(
     return data
 
 
+def settings_revision(user_id: int, settings: ModWebUserSettings) -> str:
+    return user_settings_revision(user_id, settings, generation=access.generation(user_id))
+
+
 def mutate_remote_user_settings(
     *,
     user_id: int,
@@ -231,18 +270,22 @@ def mutate_remote_user_settings(
         payload["expected_revision"] = expected_revision
         # A separate endpoint prevents older authorities from ignoring a concurrency token.
         path += "-checked"
+    elif generation := access.generation(user_id):
+        payload["generation"] = generation
     try:
         response = client.post_json(path, payload)
     except HTTPError as error:
-        if expected_revision is not None and error.response is not None:
+        if error.response is not None:
+            if error.response.status_code == 403:
+                raise PermissionError("Account is inactive.") from error
             if error.response.status_code == 409:
                 raise UserSettingsConflictError from error
-            if error.response.status_code == 404:
+            if expected_revision is not None and error.response.status_code == 404:
                 raise UserSettingsAuthorityUpgradeRequiredError from error
         raise
     data = response_data(response)
     saved = parse_user_settings_payload(data)
-    unchanged_default = settings == DEFAULT_USER_SETTINGS and expected_revision == user_settings_revision(user_id, settings)
+    unchanged_default = settings == DEFAULT_USER_SETTINGS and expected_revision == settings_revision(user_id, settings)
     if saved.get(user_id) != settings and not (unchanged_default and user_id not in saved):
         raise RuntimeError("Saved user settings did not match the requested values.")
     _cache_user_settings(data)

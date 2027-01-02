@@ -10,11 +10,13 @@ import hikari
 import lightbulb
 from hikari_ui import EditorRequest, ModalRequest
 
+import authority_service
 import cmd_alias
 import identity
 from _manager import App_Manager
 from _security import Access_Control, Power_Level
 from checks.identity_helpers import make_name_cache
+from profile_models import AccessSnapshot
 
 _USER = hikari.Snowflake(42)
 
@@ -281,6 +283,23 @@ class AliasTargetResolutionTests(unittest.IsolatedAsyncioTestCase):
             response.json.return_value = {"response": {"success": 42}}
             with self.assertRaisesRegex(ValueError, "was not found"):
                 await service._resolve_steam_vanity("APasz")
+
+    async def test_steam_lookup_cannot_update_a_recreated_profile(self) -> None:
+        async def resolve(_: str) -> str:
+            authority_service.access = AccessSnapshot(generations={int(_USER): 1})
+            return "76561198000000000"
+
+        service = cmd_alias.AliasEditorService()
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(authority_service, "access", AccessSnapshot()),
+            patch.object(service, "_resolve_steam_input", new=resolve),
+        ):
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
+            request = _modal_request(action=service._action_codec.build(cmd_alias.AliasActionKind.SET_STEAM, page=0))
+            response = await service._on_steam_modal_submit(request, {"names_cache": cache})
+            self.assertIsNotNone(response)
+            self.assertNotIn(42, cache.by_id)
 
     async def test_minecraft_profile_modal_sets_alias_and_uuid(self) -> None:
         with TemporaryDirectory() as tmp:

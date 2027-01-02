@@ -86,7 +86,7 @@ class NameCacheTests(unittest.TestCase):
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch("authority_service.authority_pending_names_path", return_value=pending),
-                patch("authority_service.fetch_remote_resource") as fetch,
+                patch("authority_service.fetch_remote_payload") as fetch,
             ):
                 self.assertFalse(cache.refresh_from_authority())
             fetch.assert_not_called()
@@ -98,10 +98,52 @@ class NameCacheTests(unittest.TestCase):
             with (
                 patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
                 patch("authority_service.authority_pending_names_path", return_value=Path(tmp) / "pending.jsonl"),
-                patch("authority_service.fetch_remote_resource", return_value={"1": {"account": "remote"}}),
+                patch("authority_service.fetch_remote_payload", return_value={"1": {"account": "remote"}}),
             ):
                 self.assertTrue(cache.refresh_from_authority())
             self.assertEqual(cache.by_id[1].account, "remote")
+
+    def test_invalid_remote_refresh_keeps_last_snapshot_on_disk_and_in_memory(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
+            cache.by_id[1] = identity.UserNames(account="Local")
+            cache._dump()
+            original = cache.pointer.read_bytes()
+            with (
+                patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+                patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(tmp)),
+                patch("authority_service.fetch_remote_payload") as fetch,
+            ):
+                for data in ({"0": {}}, {"2": None}, {"1": {}, "01": {}}, {"1": {"avatar_hash": "bad\nvalue"}}):
+                    fetch.return_value = data
+                    with self.subTest(data=data):
+                        self.assertFalse(cache.refresh_from_authority())
+                        self.assertEqual(cache.pointer.read_bytes(), original)
+                        self.assertEqual(cache.by_id[1].account, "Local")
+                cache._read()
+                self.assertEqual(cache.by_id[1].account, "Local")
+                self.assertEqual(cache.pointer.read_bytes(), original)
+
+    def test_queued_edit_during_download_survives_refresh_and_restart(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cache = make_name_cache(Path(tmp) / "discord_names.json")
+            cache.by_id[1] = identity.UserNames(account="Local")
+
+            def fetch(_: object) -> dict[str, object]:
+                cache.set_display_override(1, "Pending")
+                return {"1": {"account": "Outdated"}}
+
+            with (
+                patch.object(config, "DATA_AUTHORITY_MODE", config.DataAuthorityMode.REMOTE),
+                patch.object(config, "DATA_AUTHORITY_CACHE_DIR", Path(tmp)),
+                patch("authority_service.fetch_remote_payload", side_effect=fetch) as download,
+            ):
+                self.assertFalse(cache.refresh_from_authority())
+                self.assertEqual(cache.get_display_override(1), "Pending")
+                restarted = make_name_cache(cache.pointer)
+                restarted._read()
+                self.assertEqual(restarted.get_display_override(1), "Pending")
+                download.assert_called_once()
 
     def test_dump_preserves_existing_cache_if_write_fails(self) -> None:
         with TemporaryDirectory() as tmp:

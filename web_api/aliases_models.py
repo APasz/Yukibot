@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from hikari.snowflakes import Snowflake
 from pydantic import BaseModel, ConfigDict, Field
 
+from profile_models import AliasValues as AliasValues
 from .browser import BrowserDeployment, BrowserIdentity
 
 type AliasUserId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,19}$")]
@@ -23,14 +24,6 @@ class AliasModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
-class AliasValues(AliasModel):
-    display_name: str
-    general_aliases: list[str]
-    app_aliases: dict[str, str]
-    steam_id: str
-    minecraft_uuid: str
-
-
 class AliasUserOption(AliasModel):
     user_id: str
     label: str
@@ -42,6 +35,7 @@ class AliasProfile(AliasModel):
     is_manual: bool
     values: AliasValues
     revision: AliasRevision | None
+    read_only: bool = False
 
 
 class AliasScope(AliasModel):

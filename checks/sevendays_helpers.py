@@ -19,6 +19,7 @@ from apps.sevendays.installation import UNDEAD_LEGACY_MANIFEST, UndeadLegacyInst
 from apps.sevendays.map import SevenDaysMapProvider
 from checks.node_api_helpers import NodeAppStub, _build_app
 from checks.settings_helpers import _sevendays_settings_manager, undead_legacy_settings
+from checks.workspace_helpers import isolated_acl
 from mod_web_auth import ModWebUser
 from node_api.map_routes import register_map_routes
 from node_api.map_service import NodeMapService
@@ -85,9 +86,8 @@ def _tiles(app: SevenDays) -> Path:
 
 
 def _acl() -> Access_Control:
-    acl = object.__new__(Access_Control)
+    acl = isolated_acl({1: Power_Level.visitor, 2: Power_Level.user, 3: Power_Level.user, 4: Power_Level.admin})
     acl._guests_enabled = False
-    acl._roles = {1: Power_Level.visitor, 2: Power_Level.user, 3: Power_Level.user, 4: Power_Level.admin}
     return acl
 
 

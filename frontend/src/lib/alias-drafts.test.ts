@@ -22,6 +22,7 @@ describe('alias drafts across authentication', () => {
       user_id: '42',
       label: 'Finch',
       is_manual: false,
+      read_only: false,
       revision: null,
       values: emptyAliasValues(['minecraft']),
     });
@@ -59,6 +60,7 @@ describe('alias drafts across authentication', () => {
       user_id: '42',
       label: 'Finch',
       is_manual: false,
+      read_only: false,
       revision: null,
       values: emptyAliasValues([]),
     });

@@ -20,6 +20,7 @@ from urllib.parse import quote, unquote, urlsplit
 import hikari
 
 import config
+import profile_service
 from _async_utils import run_blocking, run_blocking_cancellable, run_blocking_owned, wait_with_deferred_cancellation
 from _discord import (
     App_Bound,
@@ -4108,6 +4109,10 @@ class Players:
                     save=self._runtime_save,
                     updated_at=time.monotonic(),
                 )
+                for player in self._snapshot.players:
+                    for account in player.identities:
+                        if account.backend == NativePlatform.STEAM:
+                            profile_service.track_player("steam", account.user_id, player.name)
             else:
                 self._snapshot = None
             self._pending_players.clear()

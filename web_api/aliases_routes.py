@@ -43,11 +43,13 @@ def create_aliases_router(backend: AliasesBackend | None = None, *, frontend_roo
         except ValueError as error:
             raise HTTPException(422, str(error)) from error
 
+    @router.get("/profile", response_model=None, include_in_schema=False)
+    @router.get("/mod-web/profile", response_model=None, include_in_schema=False)
     @router.get("/aliases", response_model=None, include_in_schema=False)
     @router.get("/mod-web/aliases", response_model=None, include_in_schema=False)
-    async def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
+    def page(request: Request) -> HTMLResponse | FileResponse | RedirectResponse:
         return frontend_page(
-            request, authorize=service().browser_identity, title="Aliases", assets=assets, frontend_root=frontend_root
+            request, authorize=service().browser_identity, title="Profile", assets=assets, frontend_root=frontend_root
         )
 
     @router.get(assets.config, operation_id="alias_configuration")

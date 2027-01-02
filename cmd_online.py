@@ -25,6 +25,7 @@ from hikari_ui import (
 )
 
 import config
+from _async_utils import run_blocking
 from _editor_session import editor_action_page, startup_editor_prefix
 from _file import File_Utils
 from _json_data import decode_json
@@ -1000,7 +1001,7 @@ class OnlineEditorService:
 
         if action.kind is OnlineActionKind.CLEAR_STEAM:
             assert state is not None
-            changed = names_cache.set_platform_id(int(watcher_id), "steam", None)
+            changed = await run_blocking(names_cache.set_platform_id, int(watcher_id), "steam", None)
             status = "Cleared Steam ID." if changed else "No Steam ID was set."
             return self._build_editor_response(
                 watcher_id=watcher_id,
@@ -1130,7 +1131,10 @@ class OnlineEditorService:
         steam_id = req.values.get(_STEAM_MODAL_FIELD_ID, "").strip()
         if not steam_id:
             return EditorResponse.ephemeral("Steam ID must not be empty.")
-        changed = names_cache.set_platform_id(int(req.scope_id), "steam", steam_id)
+        try:
+            changed = await run_blocking(names_cache.set_platform_id, int(req.scope_id), "steam", steam_id)
+        except ValueError as error:
+            return EditorResponse.ephemeral(str(error))
         current = names_cache.get_platform_id(int(req.scope_id), "steam")
         status = (
             f"Set Steam ID to `{current}`."

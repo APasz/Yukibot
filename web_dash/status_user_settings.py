@@ -6,6 +6,7 @@ import asyncio
 
 from fastapi import HTTPException, Request
 
+import authority_service
 import config
 from _async_utils import run_blocking, wait_with_deferred_cancellation
 from _security import Power_Level
@@ -17,7 +18,6 @@ from user_preferences import (
     ModWebUserSettings,
     UserSettingsAuthorityUpgradeRequiredError,
     UserSettingsConflictError,
-    user_settings_revision,
 )
 from web_api.user_settings_models import (
     UserSettingsColorOption,
@@ -34,7 +34,7 @@ from .user_plate import PINNED_ACTION_OPTIONS
 def _settings_profile(user_id: int, values: ModWebUserSettings) -> UserSettingsProfile:
     return UserSettingsProfile(
         values=values,
-        revision=user_settings_revision(user_id, values),
+        revision=authority_service.settings_revision(user_id, values),
     )
 
 
@@ -95,6 +95,8 @@ class ModWebStatusUserSettingsMixin(ModWebServiceSupport):
                 settings=payload.values,
                 expected_revision=payload.revision,
             )
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
         except UserSettingsConflictError as error:
             raise HTTPException(409, str(error)) from error
         except UserSettingsAuthorityUpgradeRequiredError as error:

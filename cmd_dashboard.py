@@ -32,6 +32,7 @@ from hikari_ui import (
 )
 
 import config
+from _async_utils import run_blocking
 from _discord import cached_top_role_color
 from _editor_session import editor_action_page, startup_editor_prefix
 from _manager import App_Manager
@@ -831,11 +832,8 @@ class DashboardEditorService:
                 guild_id=req.interaction.guild_id,
             )
             try:
-                new_level = (
-                    acl.promote(actor_user_id, int(state.selected_target_id))
-                    if action.kind is DashboardActionKind.PROMOTE
-                    else acl.demote(actor_user_id, int(state.selected_target_id))
-                )
+                change_level = acl.promote if action.kind is DashboardActionKind.PROMOTE else acl.demote
+                new_level = await run_blocking(change_level, actor_user_id, int(state.selected_target_id))
             except Exception as xcp:
                 return EditorResponse.ephemeral(str(xcp))
 
@@ -908,7 +906,8 @@ class DashboardEditorService:
                 "Demoting unresolved configured users...",
             )
             pending_unknown = self._pending_unknown_demotions.pop(hikari.Snowflake(actor_user_id), ())
-            removed_user_ids = acl.demote_to_guest_many(
+            removed_user_ids = await run_blocking(
+                acl.demote_to_guest_many,
                 actor_user_id,
                 (int(entry.user_id) for entry in pending_unknown),
             )
@@ -972,8 +971,9 @@ class DashboardEditorService:
                 req.values.get(_VISITOR_DISPLAY_NAME_FIELD_ID, ""),
                 source="visitor display name",
             )
-            acl.grant_visitor(actor_user_id, int(target_user_id))
-            names_cache.upsert_manual_user(
+            await run_blocking(acl.grant_visitor, actor_user_id, int(target_user_id))
+            await run_blocking(
+                names_cache.upsert_manual_user,
                 int(target_user_id),
                 display_name=display_name,
             )

@@ -22,6 +22,7 @@ from apps._install_types import MAX_INSTALL_PORT, MinecraftInstallOptions, Minec
 from apps._artwork import ARTWORK_EXTENSIONS, MAX_BINDINGS, ArtworkSlot, validate_artwork  # noqa: E402
 from web_api.theme import DEFAULT_PALETTE  # noqa: E402
 from web_api.network_models import NetworkReportInput  # noqa: E402
+from web_api.users_routes import create_users_router
 from web_api.aliases_routes import create_aliases_router  # noqa: E402
 from web_api.aliases_models import AliasProfile  # noqa: E402
 from web_api.about_routes import create_about_router  # noqa: E402
@@ -140,6 +141,7 @@ def main() -> None:
     application.include_router(create_network_router())
     application.include_router(create_preview_router())
     application.include_router(create_aliases_router())
+    application.include_router(create_users_router())
     application.include_router(create_about_router())
     application.include_router(create_app_installer_router())
     application.include_router(create_chat_router())

@@ -128,6 +128,7 @@ class ModWebUserPlateAction(StrEnum):
     DISCORD_TIME = "discord_time"
     UNIT_CONVERTER = "unit_converter"
     ALIASES = "aliases"
+    USERS = "users"
     ABOUT = "about"
     LOG_OUT = "log_out"
 
@@ -334,6 +335,7 @@ def serialize_user_settings_payload(settings: Mapping[int, ModWebUserSettings]) 
     }
 
 
-def user_settings_revision(user_id: int, settings: ModWebUserSettings) -> str:
-    """Bind an optimistic concurrency token to both the account and its complete preferences."""
-    return hashlib.sha256(f"{user_id}:{settings.model_dump_json()}".encode()).hexdigest()
+def user_settings_revision(user_id: int, settings: ModWebUserSettings, *, generation: int = 0) -> str:
+    """Keep the original token until this account has had its sessions revoked."""
+    identity = f"{user_id}:{generation}" if generation else str(user_id)
+    return hashlib.sha256(f"{identity}:{settings.model_dump_json()}".encode()).hexdigest()

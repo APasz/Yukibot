@@ -101,7 +101,8 @@ _USER_PLATE_ACTION_SPECS: tuple[UserPlateActionSpec, ...] = (
     UserPlateActionSpec(
         ModWebUserPlateAction.UNIT_CONVERTER, "Unit converter", "straighten"
     ),
-    UserPlateActionSpec(ModWebUserPlateAction.ALIASES, "Aliases", "badge", "/aliases", Power_Level.visitor),
+    UserPlateActionSpec(ModWebUserPlateAction.ALIASES, "Profile", "badge", "/profile", Power_Level.visitor),
+    UserPlateActionSpec(ModWebUserPlateAction.USERS, "Users", "badge", "/users", Power_Level.admin),
     UserPlateActionSpec(ModWebUserPlateAction.ABOUT, "About", "info", "/auth/about"),
     UserPlateActionSpec(
         ModWebUserPlateAction.LOG_OUT, "Log out", "logout", "/auth/logout"

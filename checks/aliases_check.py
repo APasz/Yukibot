@@ -46,7 +46,7 @@ def save_payload(aliases: AliasesFixture, user_id: int | None = 42, /, **changes
     return {"values": values, "expected_revision": revision}
 
 
-@pytest.mark.parametrize("path", ["/aliases", "/mod-web/aliases"])
+@pytest.mark.parametrize("path", ["/aliases", "/mod-web/aliases", "/profile", "/mod-web/profile"])
 def test_standalone_pages_keep_login_and_deep_links(aliases: AliasesFixture, path: str) -> None:
     client, _, _ = aliases
     response = client.get(path + "?user=7", follow_redirects=False)
@@ -68,9 +68,13 @@ def test_target_permissions_are_enforced_on_reads_and_writes(aliases: AliasesFix
     can_manage = Power_Level[level] >= Power_Level.sudo
     assert configuration.status_code == 200
     assert configuration.json()["can_manage_users"] == can_manage
-    assert {user["user_id"] for user in configuration.json()["users"]} == ({"42", "7"} if can_manage else {"42"})
+    can_view = Power_Level[level] >= Power_Level.admin
+    assert {user["user_id"] for user in configuration.json()["users"]} == ({"42", "7"} if can_view else {"42"})
     expected = 200 if can_manage else 403
-    assert client.get("/api/aliases/users/7", headers=headers).status_code == expected
+    target = client.get("/api/aliases/users/7", headers=headers)
+    assert target.status_code == (200 if can_view else 403)
+    if can_view:
+        assert target.json()["read_only"] is (not can_manage)
     assert (
         client.put("/api/aliases/users/7", headers=headers, json=save_payload(aliases, 7, steam_id="")).status_code
         == expected
@@ -421,8 +425,19 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.on("pageerror", lambda error: errors.append(str(error)))
             writes: list[str] = []
             page.on("request", lambda request: writes.append(request.url) if request.method == "PUT" else None)
+            page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+                value: {writeText: async (text) => {window.copiedId = text;}}
+            })""")
             page.goto(f"{base_url}/mod-web/aliases")
-            expect(page.locator(".site-header").get_by_role("heading", name="Identity & Aliases", level=1, exact=True)).to_be_visible()
+            page.get_by_role("button", name="Copy Discord ID").click()
+            expect(page.get_by_text("Copied", exact=True)).to_be_attached()
+            assert page.evaluate("window.copiedId") == "42"
+            expect(page.locator(".directory-link")).to_have_attribute("href", "/users")
+            if width <= 760:
+                assert page.locator(".alias-accounts").evaluate(
+                    "node => node.getBoundingClientRect().bottom <= document.querySelector('.alias-apps').getBoundingClientRect().top"
+                )
+            expect(page.locator(".site-header").get_by_role("heading", name="Profile", level=1, exact=True)).to_be_visible()
             account = page.locator(".account-identity")
             expect(account).to_have_accessible_description("Finch")
             if width == 768:
@@ -493,6 +508,9 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
             page.get_by_label("Editing user").select_option("7")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("")
+            expect(page.locator('.alias-user-select option[value="42"]')).to_contain_text("Draft")
+            page.get_by_role("button", name="Copy Discord ID").click()
+            assert page.evaluate("window.copiedId") == "7"
             page.get_by_label("Editing user").select_option("42")
             expect(page.get_by_role("textbox", name="Display name", exact=True)).to_have_value("New display")
             expect(page.get_by_label("Remove Draft alias")).to_be_visible()
@@ -512,7 +530,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             page.get_by_label("Steam ID", exact=True).fill("invalid")
             page.get_by_role("button", name="Save changes", exact=True).click()
             problem = error_toast(page)
-            expect(problem).to_contain_text("steam_id must be numeric")
+            expect(problem).to_contain_text("Use only digits for the Steam ID.")
             expect(page.get_by_role("button", name="Save changes", exact=True)).to_be_enabled()
             expect(problem).to_be_in_viewport()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -598,7 +616,7 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
             expect(page.get_by_label("Discord user ID", exact=True)).not_to_be_visible()
             expect(page.get_by_text("Add user", exact=True)).to_be_focused()
             page.get_by_text("Add user", exact=True).click()
-            page.get_by_role("heading", name="Identity & Aliases").click()
+            page.get_by_role("heading", name="Profile").click()
             expect(page.get_by_label("Discord user ID", exact=True)).not_to_be_visible()
             page.get_by_text("Add user", exact=True).click()
             page.get_by_label("Discord user ID", exact=True).fill(str(1 << 63))
@@ -688,5 +706,13 @@ def test_browser_editor_preserves_drafts_and_saves_consistently(
                 page.goto(return_path)
                 expect(page.get_by_label('Editing user')).to_have_value('777')
                 expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Preserved manual draft')
+                page.route('**/api/aliases/users/777', lambda route: route.fulfill(status=401, json={}))
+                page.get_by_role('button', name='Save changes', exact=True).click()
+                page.wait_for_url('**/auth/signin?*')
+                page.set_extra_http_headers({'x-test-level': 'visitor'})
+                page.goto(f'{base_url}/profile')
+                expect(page.get_by_label('Editing user')).to_have_count(0)
+                expect(page.get_by_role('textbox', name='Display name', exact=True)).to_have_value('Saved display')
+                assert page.evaluate("window.dispatchEvent(new Event('beforeunload', {cancelable: true}))")
             assert not errors
             page.close()

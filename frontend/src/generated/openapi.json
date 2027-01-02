@@ -501,6 +501,112 @@
         }
       }
     },
+    "/api/users": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Directory",
+        "operationId": "list_users",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsersPage"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Update",
+        "operationId": "update_user",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserDirectory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{profile_id}/history": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "History",
+        "operationId": "user_history",
+        "parameters": [
+          {
+            "name": "profile_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Profile Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProfileHistory"
+                  },
+                  "title": "Response User History"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/about/config": {
       "get": {
         "tags": [
@@ -9112,6 +9218,15 @@
         ],
         "title": "AccessPlayer"
       },
+      "AccountState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "disabled",
+          "blocked"
+        ],
+        "title": "AccountState"
+      },
       "ActionUrl": {
         "type": "string",
         "maxLength": 2048,
@@ -9247,6 +9362,11 @@
                 "type": "null"
               }
             ]
+          },
+          "read_only": {
+            "type": "boolean",
+            "title": "Read Only",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -13087,6 +13207,157 @@
         "maximum": 8192.0,
         "minimum": 1.0
       },
+      "DirectoryEntry": {
+        "properties": {
+          "profile_id": {
+            "type": "integer",
+            "title": "Profile Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "discord_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discord Id"
+          },
+          "avatar_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Hash"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases"
+          },
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedID"
+            },
+            "type": "array",
+            "title": "Accounts"
+          },
+          "level": {
+            "$ref": "#/components/schemas/Power_Level"
+          },
+          "state": {
+            "$ref": "#/components/schemas/AccountState"
+          },
+          "manual": {
+            "type": "boolean",
+            "title": "Manual"
+          },
+          "unresolved": {
+            "type": "boolean",
+            "title": "Unresolved"
+          },
+          "first_seen": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Seen"
+          },
+          "last_seen": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen"
+          },
+          "last_login": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login"
+          },
+          "last_game": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Game"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/LinkRequest"
+            },
+            "type": "array",
+            "title": "Requests"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ProfileAction"
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile_id",
+          "revision",
+          "discord_id",
+          "avatar_hash",
+          "label",
+          "aliases",
+          "accounts",
+          "level",
+          "state",
+          "manual",
+          "unresolved",
+          "first_seen",
+          "last_seen",
+          "last_login",
+          "last_game",
+          "note",
+          "requests",
+          "actions"
+        ],
+        "title": "DirectoryEntry"
+      },
       "DiscordActivityField": {
         "type": "string",
         "enum": [
@@ -14179,6 +14450,24 @@
         ],
         "title": "FrontendFailurePreview"
       },
+      "GameAccount": {
+        "properties": {
+          "provider": {
+            "$ref": "#/components/schemas/GameProvider"
+          },
+          "identifier": {
+            "type": "string",
+            "title": "Identifier"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "provider",
+          "identifier"
+        ],
+        "title": "GameAccount"
+      },
       "GameDeathKind": {
         "type": "string",
         "enum": [
@@ -14199,6 +14488,13 @@
           "generic"
         ],
         "title": "GameProgressKind"
+      },
+      "GameProvider": {
+        "type": "string",
+        "enum": [
+          "steam",
+          "minecraft"
+        ]
       },
       "GenerationApply": {
         "properties": {
@@ -16471,6 +16767,63 @@
           "source"
         ],
         "title": "Layer"
+      },
+      "LinkRequest": {
+        "properties": {
+          "request_id": {
+            "type": "integer",
+            "title": "Request Id"
+          },
+          "source_id": {
+            "type": "integer",
+            "title": "Source Id"
+          },
+          "player": {
+            "type": "string",
+            "title": "Player"
+          },
+          "account": {
+            "$ref": "#/components/schemas/GameAccount"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "source_id",
+          "player",
+          "account"
+        ],
+        "title": "LinkRequest"
+      },
+      "LinkedID": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "discord",
+              "platform",
+              "game"
+            ],
+            "title": "Kind"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "identifier": {
+            "type": "string",
+            "title": "Identifier"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "provider",
+          "identifier"
+        ],
+        "title": "LinkedID"
       },
       "LoaderVersion": {
         "type": "string",
@@ -20291,6 +20644,7 @@
           "discord_time",
           "unit_converter",
           "aliases",
+          "users",
           "about",
           "log_out"
         ],
@@ -20304,7 +20658,7 @@
               "$ref": "#/components/schemas/PinnedAction-Input"
             },
             "type": "array",
-            "maxItems": 11,
+            "maxItems": 12,
             "title": "Pins",
             "default": [
               {
@@ -20337,7 +20691,7 @@
               "$ref": "#/components/schemas/PinnedAction-Output"
             },
             "type": "array",
-            "maxItems": 11,
+            "maxItems": 12,
             "title": "Pins",
             "default": [
               {
@@ -25286,6 +25640,18 @@
         ],
         "title": "PowerControl"
       },
+      "Power_Level": {
+        "type": "integer",
+        "enum": [
+          0,
+          5,
+          10,
+          20,
+          30,
+          40
+        ],
+        "title": "Power_Level"
+      },
       "PreviewApp": {
         "properties": {
           "with_embed": {
@@ -25693,12 +26059,102 @@
         "title": "ProbeResourceTiming",
         "description": "Browser measurements. Cross-origin restrictions can hide individual phases."
       },
+      "ProfileAction": {
+        "type": "string",
+        "enum": [
+          "level",
+          "note",
+          "disable",
+          "enable",
+          "reset",
+          "approve",
+          "reject",
+          "block",
+          "unblock",
+          "delete"
+        ],
+        "title": "ProfileAction"
+      },
       "ProfileBackend": {
         "type": "string",
         "enum": [
           "Steam",
           "EOS"
         ]
+      },
+      "ProfileChange": {
+        "properties": {
+          "profile_id": {
+            "$ref": "#/components/schemas/ProfileID"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ProfileAction"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Power_Level"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exclude": {
+            "items": {
+              "$ref": "#/components/schemas/LinkedID"
+            },
+            "type": "array",
+            "title": "Exclude"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "profile_id",
+          "revision",
+          "action"
+        ],
+        "title": "ProfileChange"
       },
       "ProfileConflict": {
         "properties": {
@@ -25735,6 +26191,42 @@
           "replacement_allowed"
         ],
         "title": "ProfileConflict"
+      },
+      "ProfileHistory": {
+        "properties": {
+          "time": {
+            "type": "integer",
+            "title": "Time"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "time",
+          "actor",
+          "description"
+        ],
+        "title": "ProfileHistory"
+      },
+      "ProfileID": {
+        "type": "integer",
+        "maximum": 9007199254740991.0,
+        "exclusiveMinimum": 0.0
       },
       "ProfileIdentity": {
         "properties": {
@@ -30524,6 +31016,43 @@
         ],
         "title": "UsageThreshold"
       },
+      "UserDirectory": {
+        "properties": {
+          "actor_level": {
+            "$ref": "#/components/schemas/Power_Level"
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/DirectoryEntry"
+            },
+            "type": "array",
+            "title": "Users"
+          },
+          "levels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Power_Level"
+            },
+            "type": "object",
+            "title": "Levels"
+          },
+          "sections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "actor_level",
+          "users",
+          "levels",
+          "sections"
+        ],
+        "title": "UserDirectory"
+      },
       "UserSettingsActionOption": {
         "properties": {
           "value": {
@@ -30715,6 +31244,22 @@
           "changed"
         ],
         "title": "UserSettingsSaveResult"
+      },
+      "UsersPage": {
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/BrowserIdentity"
+          },
+          "directory": {
+            "$ref": "#/components/schemas/UserDirectory"
+          }
+        },
+        "type": "object",
+        "required": [
+          "identity",
+          "directory"
+        ],
+        "title": "UsersPage"
       },
       "ValidationError": {
         "properties": {

@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 import config
+from _authority import write_json_object
 from _security import Access_Control, Power_Level
 from checks.browser_layout import assert_connected, chromium_session, mock_preview_api, touch_at
 from checks.browser_server import PORTAL_AUTH, portal_service, stub_frontend
@@ -32,7 +33,9 @@ def about(tmp_path: Path) -> Iterator[AboutFixture]:
     with portal_service(tmp_path, auth=replace(PORTAL_AUTH, bypass_enabled=True)) as service:
         auth = service._auth
         users = tmp_path / "users.json"
-        users.write_text("{}", encoding="utf-8")
+        write_json_object(users, {
+            level.name: [Access_Control.dev_bypass_user_id(level)] for level in Power_Level if level != Power_Level.guest
+        })
         service.set_acl(Access_Control(users))
         assets = tmp_path / "frontend"
         stub_frontend(assets)
@@ -105,8 +108,8 @@ def test_about_keeps_authorized_account_navigation(about: AboutFixture, level: P
     assert utilities["Discord Time"]["dialog"] == "discord_time"
     assert utilities["Unit converter"]["dialog"] == "unit_converter"
     assert ("Install App" in utilities) == (level >= Power_Level.sudo)
-    assert ("Aliases" in utilities) == (level >= Power_Level.visitor)
-    assert account["avatar_link"] == utilities.get("Aliases")
+    assert ("Profile" in utilities) == (level >= Power_Level.visitor)
+    assert account["avatar_link"] == utilities.get("Profile")
     assert ("Network" in utilities) == (level >= Power_Level.visitor)
 
 
@@ -280,7 +283,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
             if signed_in:
                 account = page.locator(".account-identity")
                 expect(account).to_have_text("Sudo")
-                expect(account).to_have_attribute("href", "/aliases")
+                expect(account).to_have_attribute("href", "/profile")
                 if width < 768:
                     account.scroll_into_view_if_needed()
                     bounds = account.bounding_box()
@@ -291,7 +294,7 @@ def test_about_browser_layout_and_navigation(about: AboutFixture, width: int, si
                         expect(tooltip).to_be_visible()
                 else:
                     account.hover()
-                expect(tooltip).to_have_text(f'{configuration["identity"]["discord_name"]}\n→ Aliases')
+                expect(tooltip).to_have_text(f'{configuration["identity"]["discord_name"]}\n→ Profile')
                 expect(tooltip).to_be_in_viewport(ratio=1)
                 screenshot("tooltip")
                 page.keyboard.press("Escape")

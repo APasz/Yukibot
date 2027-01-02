@@ -16,6 +16,7 @@ from apps.sevendays import SevenDays
 from checks.settings_helpers import _write_sevendays_xml_files
 from mod_web_auth import ModWebUser
 from node_api.app_state import NodeAppRuntimeSummary
+from profile_models import AccessSnapshot
 from web_dash.service import ModWebService
 from web_dash.types import ModWebNodeLink
 
@@ -39,12 +40,25 @@ def runtime_summary() -> NodeAppRuntimeSummary:
     )
 
 
+def isolated_acl(roles: dict[int, Power_Level]) -> Access_Control:
+    """Load a test snapshot without reading or publishing the host's permissions."""
+    with patch.object(Access_Control, "_load_snapshot", return_value=AccessSnapshot(roles)):
+        return Access_Control(Path("users.json"))
+
+
+def adjustable_acl(level: Power_Level) -> Mock:
+    """Keep the actor level adjustable while exercising the real permission checks."""
+    acl = Mock(spec=Access_Control, _guests_enabled=True, _managed=False, _snapshot=AccessSnapshot())
+    acl.level_of.return_value = level
+    acl._assigned_level = acl.level_of
+    acl.can = Access_Control.can.__get__(acl)
+    acl.perm_check = Access_Control.perm_check.__get__(acl)
+    return acl
+
+
 def _workspace_acl(service: ModWebService) -> Access_Control:
-    """Exercise the real permission checks without reading the host's users file."""
-    with patch.object(Access_Control, "reload", return_value=True):
-        acl = Access_Control()
+    acl = isolated_acl({USER.discord_id: Power_Level.visitor})
     service._acl = acl
-    acl._roles[USER.discord_id] = Power_Level.visitor
     return acl
 
 

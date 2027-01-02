@@ -1,9 +1,9 @@
 import enum
 import hashlib
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, TypeVar, cast
+from typing import Concatenate, Generic, TypeVar, cast
 from urllib.parse import urlparse
 
 import aiohttp
@@ -25,12 +25,15 @@ from hikari_ui import (
     InteractionDeferral,
 )
 
+import authority_service
 import config
+from _async_utils import run_blocking
 from _editor_session import editor_action_page, startup_editor_prefix
 from _json_data import is_dict, parse_unsigned_int
 from _minecraft_profiles import MinecraftLookupCandidate as MinecraftLookupCandidate, lookup_minecraft_profiles
 from _security import Access_Control
-from identity import Name_Cache, UserNames
+from identity import Name_Cache, UserNames, name_cache_lock
+from profile_models import AccessSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +294,36 @@ def _exception_message(xcp: Exception) -> str:
     return _message_text(str(xcp))
 
 
+def _check_alias_target(acl: Access_Control, actor: int, target: int) -> None:
+    if actor != target and (not acl.can_manage_target(actor, target) or target in authority_service.access.denied):
+        raise PermissionError("You cannot edit this profile.")
+
+
+def _lookup_access_unchanged(before: AccessSnapshot, actor: int, target: int) -> bool:
+    current = authority_service.access
+    return all(
+        uid not in current.denied
+        and current.generation(uid) == before.generation(uid)
+        and current.roles.get(uid) == before.roles.get(uid)
+        for uid in (actor, target)
+    )
+
+
+def _save_lookup[**P](
+    before: AccessSnapshot,
+    actor: int,
+    target: int,
+    save: Callable[Concatenate[int, P], bool],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> bool:
+    # Account lookups can outlive a permission change or even the target profile.
+    with name_cache_lock:
+        if not _lookup_access_unchanged(before, actor, target):
+            raise ValueError("Profile access changed. Reopen the editor.")
+        return save(target, *args, **kwargs)
+
+
 async def _resolve_alias_target_user_id(
     *,
     actor_user_id: hikari.Snowflakeish,
@@ -313,19 +346,21 @@ async def _resolve_alias_target_user_id(
     if resolved_user_id:
         if manual_name is not None:
             raise ValueError("`manual_name` is only valid for a raw Discord user ID that is not already in the name cache.")
+        _check_alias_target(acl, user_id, resolved_user_id)
         return resolved_user_id
 
     requested = requested_user.strip()
     if requested.isdigit():
         target_user_id = _raw_discord_user_id(requested)
-        names_cache.upsert_manual_user(target_user_id, display_name=manual_name)
+        _check_alias_target(acl, user_id, target_user_id)
+        await run_blocking(names_cache.upsert_manual_user, target_user_id, display_name=manual_name)
         return target_user_id
 
     raise KeyError("User Not Found")
 
 
 def _user_names_for_editor(names_cache: Name_Cache, user_id: int) -> UserNames:
-    return names_cache.by_id.setdefault(user_id, UserNames())
+    return names_cache.by_id.get(user_id) or UserNames()
 
 
 class AliasEditorService:
@@ -518,7 +553,8 @@ class AliasEditorService:
             await acl.perm_check(actor_id, acl.LvL.guest)
             if target_id != actor_id:
                 await acl.perm_check(actor_id, acl.LvL.sudo)
-        except Exception:
+                _check_alias_target(acl, actor_id, target_id)
+        except PermissionError:
             return False
         return True
 
@@ -702,7 +738,9 @@ class AliasEditorService:
             if candidate is None:
                 return EditorResponse.ephemeral("That Minecraft lookup result is no longer available.")
             try:
-                changed = names_cache.set_game_profile(target_user_id, _MINECRAFT_SCOPE, candidate.name, candidate.uuid)
+                changed = await run_blocking(
+                    names_cache.set_game_profile, target_user_id, _MINECRAFT_SCOPE, candidate.name, candidate.uuid
+                )
             except ValueError as xcp:
                 return EditorResponse.ephemeral(_exception_message(xcp))
             self._clear_pending_minecraft_lookup_candidates(actor_user_id, target_user_id)
@@ -791,7 +829,7 @@ class AliasEditorService:
                 )
             except ValueError as xcp:
                 return EditorResponse.ephemeral(_exception_message(xcp))
-            names_cache.remove_name(target_user_id, alias)
+            await run_blocking(names_cache.remove_name, target_user_id, alias)
             return self._build_editor_response(
                 target_user_id=target_user_id,
                 actor_user_id=actor_user_id,
@@ -803,7 +841,7 @@ class AliasEditorService:
             )
 
         if action.kind is AliasActionKind.CLEAR_STEAM:
-            changed = names_cache.set_platform_id(target_user_id, "steam", None)
+            changed = await run_blocking(names_cache.set_platform_id, target_user_id, "steam", None)
             return self._build_editor_response(
                 target_user_id=target_user_id,
                 actor_user_id=actor_user_id,
@@ -820,7 +858,7 @@ class AliasEditorService:
             if profile.alias is None and profile.uuid is None:
                 status = "No Minecraft profile was set."
             else:
-                names_cache.remove_game_alias(target_user_id, _MINECRAFT_SCOPE)
+                await run_blocking(names_cache.remove_game_alias, target_user_id, _MINECRAFT_SCOPE)
                 status = "Cleared Minecraft profile."
             self._clear_pending_minecraft_lookup_candidates(actor_user_id, target_user_id)
             return self._build_editor_response(
@@ -840,7 +878,7 @@ class AliasEditorService:
                 _require_display_override_selection(req.values[0])
             except ValueError as xcp:
                 return EditorResponse.ephemeral(_exception_message(xcp))
-            names_cache.set_display_override(target_user_id, None)
+            await run_blocking(names_cache.set_display_override, target_user_id, None)
             return self._build_editor_response(
                 target_user_id=target_user_id,
                 actor_user_id=actor_user_id,
@@ -1200,7 +1238,7 @@ class AliasEditorService:
         page = action.page
         if action.kind is AliasActionKind.ADD_GENERAL:
             try:
-                names_cache.add_name(target_user_id, alias, False)
+                await run_blocking(names_cache.add_name, target_user_id, alias, False)
             except ValueError as xcp:
                 return EditorResponse.ephemeral(_exception_message(xcp))
             nicknames = tuple(sorted(_user_names_for_editor(names_cache, target_user_id).nicknames))
@@ -1235,7 +1273,7 @@ class AliasEditorService:
         if not display_name:
             return EditorResponse.ephemeral("Display name must not be empty.")
 
-        names_cache.set_display_override(target_user_id, display_name)
+        await run_blocking(names_cache.set_display_override, target_user_id, display_name)
         return self._build_modal_editor_response(
             target_user_id=target_user_id,
             actor_user_id=actor_user_id,
@@ -1260,9 +1298,12 @@ class AliasEditorService:
 
         actor_user_id = int(req.user_id)
         target_user_id = int(req.scope_id)
+        access = authority_service.access
         try:
             steam_id = await self._resolve_steam_input(req.values.get(_STEAM_MODAL_FIELD_ID, ""))
-            changed = names_cache.set_platform_id(target_user_id, "steam", steam_id)
+            changed = await run_blocking(
+                _save_lookup, access, actor_user_id, target_user_id, names_cache.set_platform_id, "steam", steam_id
+            )
         except ValueError as xcp:
             return EditorResponse.ephemeral(_exception_message(xcp))
         except aiohttp.ClientError as xcp:
@@ -1302,6 +1343,7 @@ class AliasEditorService:
         if not profile_name:
             return EditorResponse.ephemeral("Minecraft profile name must not be empty.")
         profile_uuid = req.values.get(_MINECRAFT_PROFILE_UUID_FIELD_ID, "").strip() or None
+        access = authority_service.access
         resolved_profile_name = profile_name
         resolved_profile_uuid = profile_uuid
         if resolved_profile_uuid is None:
@@ -1310,9 +1352,12 @@ class AliasEditorService:
             except (aiohttp.ClientError, TimeoutError, ValueError) as xcp:
                 log.warning("Minecraft lookup request failed for alias editor: %s", xcp)
                 return EditorResponse.ephemeral("Minecraft lookup failed. Try again later or enter the UUID manually.")
-            if not candidates:
+            candidate = next(iter(candidates), None)
+            if candidate is None:
                 return EditorResponse.ephemeral("Minecraft profile was not found. Enter the UUID manually to save it anyway.")
             if len(candidates) > 1:
+                if not _lookup_access_unchanged(access, actor_user_id, target_user_id):
+                    return EditorResponse.ephemeral("Profile access changed. Reopen the editor.")
                 self._set_pending_minecraft_lookup_candidates(actor_user_id, target_user_id, candidates)
                 return self._build_modal_editor_response(
                     target_user_id=target_user_id,
@@ -1323,14 +1368,15 @@ class AliasEditorService:
                     status="Multiple Minecraft profiles matched. Choose the correct profile below.",
                     page=0,
                 )
-            candidate = next(iter(candidates), None)
-            if candidate is None:
-                raise RuntimeError("Minecraft profile lookup returned no candidates after a non-empty validation.")
             resolved_profile_name = candidate.name
             resolved_profile_uuid = candidate.uuid
         try:
-            changed = names_cache.set_game_profile(
+            changed = await run_blocking(
+                _save_lookup,
+                access,
+                actor_user_id,
                 target_user_id,
+                names_cache.set_game_profile,
                 _MINECRAFT_SCOPE,
                 resolved_profile_name,
                 resolved_profile_uuid,
@@ -1433,7 +1479,7 @@ class CMD_Alias(
                 acl=acl,
                 names_cache=names_cache,
             )
-        except (KeyError, ValueError) as xcp:
+        except (KeyError, ValueError, PermissionError) as xcp:
             await ctx.respond(_exception_message(xcp), flags=hikari.MessageFlag.EPHEMERAL)
             return
         log.info(f"Alias.Open: {ctx.user.display_name} > {self.user}")

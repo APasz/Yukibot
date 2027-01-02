@@ -6,6 +6,7 @@ describe('alias drafts', () => {
     user_id: '42',
     label: 'Finch',
     is_manual: false,
+    read_only: false,
     revision: 'a'.repeat(64),
     values: emptyAliasValues(['minecraft', 'factorio']),
   };

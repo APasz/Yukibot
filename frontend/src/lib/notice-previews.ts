@@ -177,6 +177,7 @@ const aliasProfile: AliasDraft['profile'] = {
   user_id: identity.user_id,
   label: identity.display_name,
   is_manual: false,
+  read_only: false,
   revision: null,
   values: {
     display_name: 'Preview user',

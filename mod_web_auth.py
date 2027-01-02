@@ -17,11 +17,14 @@ import requests
 from fastapi import Request
 from starlette.responses import RedirectResponse, Response
 
+import authority_service
 import config
+import profile_service
 from _async_utils import run_blocking
 from _audit import audit_log
 from _security import Access_Control, Power_Level
 from cache_safety import open_disk_cache
+from profile_models import Observation
 from web_api.browser import BROWSER_NO_STORE_HEADERS, browser_log_url, safe_next_path
 
 log: Logger = logging.getLogger(__name__)
@@ -105,6 +108,7 @@ class ModWebSession:
     persistence: ModWebSessionPersistence
     created_at: int
     expires_at: int
+    generation: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +217,8 @@ class ModWebAuthService:
                 raise ModWebAuthError("Discord OAuth callback did not include a code.")
             token = await run_blocking(self._exchange_code, code)
             user = await run_blocking(self._fetch_user, token)
+            if user.discord_id in authority_service.access.denied:
+                raise ModWebAuthError("This account is inactive.")
         except ModWebAuthError as failure:
             raise ModWebAuthError(
                 str(failure), next_path=pending.next_path, persistence=pending.persistence
@@ -221,6 +227,7 @@ class ModWebAuthService:
         response = RedirectResponse(pending.next_path, headers=BROWSER_NO_STORE_HEADERS)
         session = await run_blocking(self._create_session, user, persistence=pending.persistence)
         self._set_session_cookie(response, session)
+        profile_service.track(Observation(source="login", discord_id=user.discord_id))
         response.delete_cookie(_OAUTH_STATE_COOKIE_NAME)
         response.delete_cookie(_BYPASS_SUPPRESS_COOKIE_NAME)
         log.info("Mod web login accepted: user_id=%s username=%s", user.discord_id, user.username)
@@ -254,23 +261,35 @@ class ModWebAuthService:
         if not session_id:
             return None
         with self._session_lock:
-            now = self._now()
-            cached_session = self._session_memory_cache.get(session_id)
-            if cached_session is not None:
-                if cached_session.expires_at > now:
-                    self._session_memory_cache.move_to_end(session_id)
-                    return cached_session
-                self._session_memory_cache.pop(session_id, None)
-            cache_key = self._session_cache_key(session_id)
-            raw = self._cache.get(cache_key, retry=True)
-            if raw is None:
+            session = self._read_session(session_id)
+            if session is None:
                 return None
-            session = self._session_from_cache_payload(raw, session_id=session_id)
-            if session.expires_at <= self._now():
-                self._cache.delete(cache_key, retry=True)
+            uid = session.user.discord_id
+            access = authority_service.access
+            retired_bypass = not self.bypass_enabled and Access_Control.dev_bypass_level(uid) is not None
+            if retired_bypass or uid in access.denied or session.generation != access.generation(uid):
+                self.logout_request(request)
                 return None
-            self._remember_session(session)
             return session
+
+    def _read_session(self, session_id: str) -> ModWebSession | None:
+        now = self._now()
+        cached_session = self._session_memory_cache.get(session_id)
+        if cached_session is not None:
+            if cached_session.expires_at > now:
+                self._session_memory_cache.move_to_end(session_id)
+                return cached_session
+            self._session_memory_cache.pop(session_id, None)
+        cache_key = self._session_cache_key(session_id)
+        raw = self._cache.get(cache_key, retry=True)
+        if raw is None:
+            return None
+        session = self._session_from_cache_payload(raw, session_id=session_id)
+        if session.expires_at <= self._now():
+            self._cache.delete(cache_key, retry=True)
+            return None
+        self._remember_session(session)
+        return session
 
     def current_user(self, request: Request) -> ModWebUser | None:
         session = self.current_session(request)
@@ -402,6 +421,7 @@ class ModWebAuthService:
             persistence=persistence,
             created_at=now,
             expires_at=now + persistence.ttl_seconds,
+            generation=authority_service.access.generation(user.discord_id),
         )
         with self._session_lock:
             stored = self._cache.set(
@@ -459,6 +479,7 @@ class ModWebAuthService:
             "avatar_hash": session.user.avatar_hash,
             "persistence": session.persistence.value,
             "created_at": session.created_at,
+            "generation": session.generation,
             "expires_at": session.expires_at,
         }
 
@@ -485,6 +506,7 @@ class ModWebAuthService:
             ),
             persistence=cls._cache_payload_persistence(payload, kind="session"),
             created_at=cls._cache_payload_int(payload, "created_at", kind="session"),
+            generation=cls._cache_payload_int(payload, "generation", kind="session") if "generation" in payload else 0,
             expires_at=cls._cache_payload_int(payload, "expires_at", kind="session"),
         )
 

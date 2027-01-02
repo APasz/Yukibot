@@ -178,6 +178,7 @@ class RuntimeLoopTests(unittest.TestCase):
         with (
             patch.object(config, "ACTIVE_BOT_PROFILE", config.BOT_PROFILES[config.BotProfileName.PORTAL]),
             patch.object(config, "IS_SHUTTINGDOWN", False),
+            patch.object(main.profile_service, "start"),
             patch.object(main, "Name_Cache") as name_cache,
             patch.object(main, "_run_portal", side_effect=portal) as run_portal,
         ):

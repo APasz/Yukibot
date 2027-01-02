@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 import _file
 import config
 from _manager import App_Manager
-from _security import Access_Control, Power_Level
+from _security import Power_Level
 from apps._app import App
 from apps._config import App_Config
 from apps._names import NameGroup
@@ -25,7 +25,7 @@ from apps.satisfactory import Satisfactory
 from apps.satisfactory.blueprints import BlueprintStorage
 from apps.sevendays import SevenDays
 from checks.app_manage_helpers import managed_app
-from checks.workspace_helpers import NODE, USER
+from checks.workspace_helpers import NODE, USER, adjustable_acl
 from node_api.artwork_routes import register_artwork_routes
 from node_api.blueprint_routes import register_blueprint_routes
 from node_api.config_routes import register_config_routes
@@ -105,9 +105,7 @@ def manager_for(app: App) -> App_Manager:
 @contextmanager
 def workspace(app: App, *, max_bytes: int = 2048) -> Generator[tuple[TestClient, App_Manager, Mock, Mock]]:
     manager = manager_for(app)
-    acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.sudo))
-    acl.can = Access_Control.can.__get__(acl)
-    acl.perm_check = Access_Control.perm_check.__get__(acl)
+    acl = adjustable_acl(Power_Level.sudo)
     node = NodeApiService()
     node.set_manager(manager)
     node.set_acl(acl)

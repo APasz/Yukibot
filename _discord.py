@@ -2714,7 +2714,7 @@ class DC_Relay(metaclass=Singleton):
             return False
         if not isinstance(user, hikari.Member):
             return False
-        self.names.set_names(user)
+        await run_blocking(self.names.set_names, user)
         return True
 
     async def _playerplate_for_event(
@@ -3263,10 +3263,11 @@ class DC_Relay(metaclass=Singleton):
             return
 
         source_member = ctx.member if isinstance(ctx, hikari.GuildMessageCreateEvent) else None
+        identities: list[hikari.Member | hikari.User] = []
         if source_member is not None:
-            self.names.set_names(source_member)
+            identities.append(source_member)
         elif isinstance(author := getattr(ctx, "author", None), hikari.User):
-            self.names.set_names(author)
+            identities.append(author)
 
         raw_member_mentions = ctx.message.get_member_mentions()
         member_mentions: Mapping[hikari.Snowflake, hikari.Member]
@@ -3274,17 +3275,17 @@ class DC_Relay(metaclass=Singleton):
             member_mentions = {}
         else:
             member_mentions = raw_member_mentions
-        for member in member_mentions.values():
-            self.names.set_names(member)
+        identities.extend(member_mentions.values())
         raw_user_mentions = ctx.message.user_mentions
         user_mentions: Mapping[hikari.Snowflake, hikari.User]
         if raw_user_mentions is hikari.UNDEFINED:
             user_mentions = {}
         else:
             user_mentions = raw_user_mentions
-        for user_id, user in user_mentions.items():
-            if user_id not in member_mentions:
-                self.names.set_names(user)
+        identities.extend(user for user_id, user in user_mentions.items() if user_id not in member_mentions)
+
+        if identities:
+            await run_blocking(self.names.sync_members, identities)
 
         reference_kind = relay_reference_kind_for_message(ctx.message)
         if not content and reference_kind is RelayMessageReferenceKind.FORWARD:

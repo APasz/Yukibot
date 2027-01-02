@@ -59,6 +59,10 @@ class RelayNamesStub:
         self.parse_mention_calls.append((text, scope, platforms, preferred_platform))
         return self._parsed_text or text, set(self._parsed_mentions)
 
+    def sync_members(self, members: list[object]) -> int:
+        self.names.extend(members)
+        return len(members)
+
     def set_names(self, user: object) -> None:
         self.names.append(user)
 

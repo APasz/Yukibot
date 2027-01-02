@@ -322,6 +322,7 @@ class ModWebAuthTests(unittest.TestCase):
 
         self.assertEqual(getattr(raised.exception, "status_code"), 403)
 
+    @patch.object(config, "INDEV", True)
     def test_node_api_dev_user_session_respects_selected_level(self) -> None:
         auth = ModWebAuthService(
             config.ModWebAuthConfig(
@@ -360,6 +361,7 @@ class ModWebAuthTests(unittest.TestCase):
 
         self.assertEqual(getattr(raised.exception, "status_code"), 403)
 
+    @patch.object(config, "INDEV", True)
     def test_node_api_dev_sudo_session_allows_sudo_scope(self) -> None:
         auth = ModWebAuthService(
             config.ModWebAuthConfig(

@@ -41,7 +41,7 @@ from checks.node_api_helpers import (
     _setting,
 )
 from checks.settings_helpers import _write_computercraft_config
-from checks.workspace_helpers import USER
+from checks.workspace_helpers import USER, adjustable_acl
 from node_api.service import NodeApiService
 
 
@@ -279,9 +279,7 @@ def settings_fixture() -> tuple[NodeApiService, NodeAppStub]:
     optional = app.settings.app.get_setting("auto_pause")
     assert optional
     optional.value = hikari.UNDEFINED
-    acl = Mock(spec=Access_Control, _guests_enabled=True, level_of=Mock(return_value=Power_Level.user))
-    acl.can = Access_Control.can.__get__(acl)
-    acl.perm_check = Access_Control.perm_check.__get__(acl)
+    acl = adjustable_acl(Power_Level.user)
     service = NodeApiService()
     service.set_acl(acl)
     return service, app

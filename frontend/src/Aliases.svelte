@@ -2,6 +2,8 @@
   import ErrorToast from './lib/notifications/ErrorToast.svelte';
   import { onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
+  import AccountId from './lib/AccountId.svelte';
+  import Avatar from './lib/Avatar.svelte';
   import AliasField from './lib/AliasField.svelte';
   import AppShell from './lib/AppShell.svelte';
   import Icon from './lib/Icon.svelte';
@@ -37,10 +39,32 @@
   let saveBarHeight = $state(0);
   let actionBar = $state<HTMLElement>();
   let syncUserId: string | null = null;
-  const pendingSyncMessage = 'Alias changes are saved locally; remote synchronization is pending.';
+  const pendingSyncMessage = 'Changes saved locally. Waiting for Yuki to sync.';
   let syncMessage = $state(preview?.notice?.text ?? pendingSyncMessage);
   const drafts = new SvelteMap<string, AliasDraft>();
+  const readOnly = $derived(
+    draft?.profile.read_only ||
+      (configuration &&
+        selectedId !== configuration.identity.user_id &&
+        !configuration.can_manage_users),
+  );
+  const ownProfile = $derived(selectedId === configuration?.identity.user_id);
   const dirty = $derived(draft !== null && aliasDraftDirty(draft));
+  const saveStates = {
+    saving: { icon: 'refresh', text: 'Saving changes…' },
+    loading: { icon: 'refresh', text: 'Loading profile…' },
+    conflict: { icon: 'alert', text: 'Profile changed' },
+    dirty: { icon: 'pencil', text: 'Unsaved changes' },
+    pending: { icon: 'alert', text: 'Sync pending' },
+    saved: { icon: 'check', text: 'All changes saved' },
+  } as const;
+  const saveState = $derived.by(() => {
+    if (saving) return 'saving';
+    if (loading) return 'loading';
+    if (draft?.conflicted) return 'conflict';
+    if (dirty) return 'dirty';
+    return draft?.syncPending ? 'pending' : 'saved';
+  });
   const notifications = $derived(notificationsFor(configuration?.identity.user_id ?? null));
   const feedback = retryNotices(() => notifications, 'aliases');
   $effect(() => {
@@ -70,7 +94,8 @@
     {
       key: 'minecraft_uuid',
       label: 'Minecraft UUID',
-      hint: 'Hyphens ok',
+      hint: 'Hyphens optional',
+      placeholder: '12345678-1234-1234-1234-…',
       inputmode: 'text',
     },
   ];
@@ -107,7 +132,7 @@
       return;
     }
     if (retry) {
-      feedback.show('load', errorMessage(error), retry, { title: 'Alias profile unavailable' });
+      feedback.show('load', errorMessage(error), retry, { title: 'Profile unavailable' });
       return;
     }
     notice = { tone: 'error', text: errorMessage(error) };
@@ -115,7 +140,7 @@
 
   function updateUserUrl(userId: string): void {
     const url = new URL(window.location.href);
-    if (configuration?.can_manage_users && userId !== configuration.identity.user_id)
+    if (configuration?.identity.is_admin && userId !== configuration.identity.user_id)
       url.searchParams.set('user', userId);
     else url.searchParams.delete('user');
     window.history.replaceState(null, '', url);
@@ -203,27 +228,36 @@
           initialize,
         );
       }
-      if (restored) for (const [id, draft] of restored.drafts) drafts.set(id, draft);
       const requested = new URLSearchParams(window.location.search).get('user');
-      let userId = configuration.identity.user_id;
-      let invalidUser = false;
-      if (
-        restored &&
-        drafts.has(restored.selectedId) &&
-        (configuration.can_manage_users || restored.selectedId === userId)
-      )
-        userId = restored.selectedId;
-      else if (requested && configuration.can_manage_users) {
+      const owner = configuration.identity.user_id;
+      let userId = owner;
+      let warning: string | undefined;
+      if (restored) {
+        // Sign-in can change both the actor's access and the available profiles.
+        const listed = new Set(configuration.users.map((user) => user.user_id));
+        for (const [id, saved] of restored.drafts) {
+          if (
+            id !== owner &&
+            (!configuration.can_manage_users || (!saved.createManual && !listed.has(id)))
+          ) {
+            warning = 'Some profiles are no longer available. Yuki could not restore their drafts.';
+            continue;
+          }
+          if (saved.createManual && listed.has(id)) {
+            saved.createManual = false;
+            saved.conflicted = true;
+          }
+          drafts.set(id, saved);
+        }
+      }
+      if (restored && drafts.has(restored.selectedId)) userId = restored.selectedId;
+      else if (requested && configuration.identity.is_admin) {
         if (configuration.users.some((user) => user.user_id === requested)) userId = requested;
-        else invalidUser = true;
+        else warning = 'The requested user is unavailable. Showing your profile.';
       }
       loading = false;
       await selectUser(userId);
-      if (invalidUser && draft)
-        notifications.notify({
-          tone: 'warning',
-          message: 'The requested user is unavailable. Showing your profile.',
-        });
+      if (warning && draft) notifications.notify({ tone: 'warning', message: warning });
     } catch (error) {
       fail(error, initialize);
     } finally {
@@ -251,7 +285,7 @@
   }
 
   async function save(): Promise<void> {
-    if (!draft || saving || loading || draft.conflicted || !addGeneralAlias()) return;
+    if (!draft || readOnly || saving || loading || draft.conflicted || !addGeneralAlias()) return;
     saving = true;
     notice = null;
     try {
@@ -302,15 +336,16 @@
   async function prepareManualUser(): Promise<void> {
     if (!configuration?.can_manage_users || saving || loading) return;
     const userId = manualId.trim();
+    const duplicate: AliasNotice = {
+      tone: 'error',
+      text: 'This user is already listed. Select the existing profile.',
+    };
     if (
       userId === selectedId ||
       configuration.users.some((user) => user.user_id === userId) ||
       drafts.has(userId)
     ) {
-      notice = {
-        tone: 'error',
-        text: 'This user is already listed. Select them from Editing user.',
-      };
+      notice = duplicate;
       return;
     }
     loading = true;
@@ -322,7 +357,7 @@
       if (result.response.status !== 404) {
         const profile = aliasData(result);
         updateSavedProfile(profile);
-        fail(new Error('This user is already cached. Select them from Editing user.'));
+        notice = duplicate;
         return;
       }
     } catch (error) {
@@ -332,14 +367,16 @@
       loading = false;
     }
     rememberDraft();
+    const name = manualName.trim();
     const profile: AliasProfile = {
       user_id: userId,
-      label: manualName.trim() ? `${manualName.trim()} (${userId})` : userId,
+      label: name ? `${name} (${userId})` : userId,
       is_manual: true,
+      read_only: false,
       values: emptyAliasValues(configuration.scopes.map((scope) => scope.key)),
       revision: null,
     };
-    draft = { ...aliasDraft(profile), createManual: true, manualDisplayName: manualName.trim() };
+    draft = { ...aliasDraft(profile), createManual: true, manualDisplayName: name };
     selectedId = userId;
     manualId = '';
     manualName = '';
@@ -348,7 +385,7 @@
   }
 </script>
 
-<svelte:head><title>Identity &amp; Aliases · Yukibot</title></svelte:head>
+<svelte:head><title>Profile · Yukibot</title></svelte:head>
 <svelte:window
   onbeforeunload={(event) => {
     if (!preview && !redirecting && hasUnsavedChanges()) event.preventDefault();
@@ -368,81 +405,113 @@
 <AppShell
   {actionBar}
   identity={configuration?.identity ?? null}
-  currentPage="/aliases"
-  pageTitle="Identity & Aliases"
+  currentPage="/profile"
+  pageTitle="Profile"
   liveTransfers={!preview}
 >
   <div class="aliases-page page-stack">
-    {#if configuration?.can_manage_users && draft}
-      <section class="panel alias-management" aria-label="User management">
-        <label class="field-cell alias-user-select"
-          ><span class="field-label">Editing user</span>
-          <select
-            value={selectedId}
-            disabled={saving || loading}
-            onchange={(event) => {
-              const userId = event.currentTarget.value;
-              event.currentTarget.value = selectedId;
-              void selectUser(userId);
+    {#if configuration && draft}
+      <section class="panel alias-management" aria-label="Profile identity">
+        <div class="alias-person">
+          <span class="profile-avatar">
+            <Avatar src={ownProfile ? configuration.identity.avatar_uri : null}>
+              <Icon name={draft.createManual ? 'plus' : 'account'} />
+            </Avatar>
+          </span>
+          {#if configuration.can_manage_users}
+            <label class="field-cell alias-user-select"
+              ><span class="field-label">Editing user</span>
+              <select
+                value={selectedId}
+                disabled={saving || loading}
+                onchange={(event) => {
+                  const userId = event.currentTarget.value;
+                  event.currentTarget.value = selectedId;
+                  void selectUser(userId);
+                }}
+              >
+                {#each configuration.users as user}<option value={user.user_id}
+                    >{user.label}{user.user_id === configuration.identity.user_id
+                      ? ' · You'
+                      : ''}{drafts.has(user.user_id) ? ' · Draft' : ''}</option
+                  >{/each}
+                {#each [...drafts.values()].filter((value) => value.createManual) as value}<option
+                    value={value.profile.user_id}>{value.profile.label} · New</option
+                  >{/each}
+                {#if draft.createManual && !drafts.has(selectedId)}<option value={selectedId}
+                    >{draft.profile.label} · New</option
+                  >{/if}
+              </select>
+            </label>
+          {:else}
+            <div class="profile-owner">
+              <strong
+                >{ownProfile ? configuration.identity.display_name : draft.profile.label}</strong
+              >
+              <span>{ownProfile ? 'Your profile' : 'Read only'}</span>
+            </div>
+          {/if}
+          {#if draft.createManual || (configuration.can_manage_users && readOnly)}
+            <span class="mode">{draft.createManual ? 'New draft' : 'Read only'}</span>
+          {/if}
+        </div>
+        <div class="discord-id">
+          {#key selectedId}<AccountId provider="Discord" identifier={selectedId} />{/key}
+        </div>
+        {#if configuration.identity.is_admin}
+          <a class="directory-link" href="/users" target="_blank" rel="noopener"
+            ><Icon name="players" />Users<Icon name="external" /></a
+          >
+        {/if}
+        {#if configuration.can_manage_users}
+          <details
+            class="alias-manual"
+            bind:this={manualPanel}
+            ontoggle={(event) => {
+              const panel = event.currentTarget;
+              if (panel.open && panel.querySelector('summary:focus'))
+                panel.querySelector('input')?.focus();
             }}
           >
-            {#each configuration.users as user}<option value={user.user_id}>{user.label}</option
-              >{/each}
-            {#each [...drafts.values()].filter((value) => value.createManual) as value}<option
-                value={value.profile.user_id}>{value.profile.label} · New</option
-              >{/each}
-            {#if draft.createManual && !drafts.has(selectedId)}<option value={selectedId}
-                >{draft.profile.label} · New</option
-              >{/if}
-          </select>
-        </label>
-        <details
-          class="alias-manual"
-          bind:this={manualPanel}
-          ontoggle={(event) => {
-            const panel = event.currentTarget;
-            if (panel.open && panel.querySelector('summary:focus'))
-              panel.querySelector('input')?.focus();
-          }}
-        >
-          <summary data-menu-side="south"><Icon name="plus" />Add user</summary>
-          <form
-            onsubmit={(event) => {
-              event.preventDefault();
-              void prepareManualUser();
-            }}
-          >
-            <div class="field-grid alias-manual-fields">
-              <label class="field-cell"
-                ><span class="field-label">Discord user ID</span><input
-                  bind:value={manualId}
-                  inputmode="numeric"
-                  required
-                  autocomplete="off"
-                  disabled={saving || loading}
-                /></label
-              >
-              <label class="field-cell"
-                ><span class="field-label">Account display name (optional)</span><input
-                  bind:value={manualName}
-                  autocomplete="off"
-                  disabled={saving || loading}
-                /></label
-              >
-            </div>
-            <div class="action-group">
-              <button type="submit" disabled={saving || loading}
-                ><Icon name="folder" />Open draft</button
-              >
-            </div>
-          </form>
-        </details>
+            <summary data-menu-side="south"><Icon name="plus" />Add user</summary>
+            <form
+              onsubmit={(event) => {
+                event.preventDefault();
+                void prepareManualUser();
+              }}
+            >
+              <div class="field-grid alias-manual-fields">
+                <label class="field-cell"
+                  ><span class="field-label">Discord user ID</span><input
+                    bind:value={manualId}
+                    inputmode="numeric"
+                    required
+                    autocomplete="off"
+                    disabled={saving || loading}
+                  /></label
+                >
+                <label class="field-cell"
+                  ><span class="field-label">Account display name (optional)</span><input
+                    bind:value={manualName}
+                    autocomplete="off"
+                    disabled={saving || loading}
+                  /></label
+                >
+              </div>
+              <div class="action-group">
+                <button type="submit" disabled={saving || loading}
+                  ><Icon name="folder" />Open draft</button
+                >
+              </div>
+            </form>
+          </details>
+        {/if}
       </section>
     {/if}
 
     {#if notice}
       <ErrorToast
-        title="Identity &amp; Aliases"
+        title="Profile"
         message={notice.text}
         tone={notice.tone === 'warning' ? 'warning' : 'negative'}
       />
@@ -455,22 +524,25 @@
       <form
         class="alias-editor"
         style:--save-bar-height={`${saveBarHeight}px`}
-        aria-label="Alias profile"
+        aria-label="Profile details"
         onsubmit={(event) => {
           event.preventDefault();
           void save();
         }}
       >
-        <fieldset disabled={saving || loading}>
+        <fieldset disabled={readOnly || saving || loading}>
           <div class="alias-layout">
             <section class="panel panel-stack flush-panel alias-section" aria-label="Names">
-              <div class="panel-heading"><h2>Names</h2></div>
+              <div class="panel-heading"><h2><Icon name="tag" />Names</h2></div>
               <div class="field-grid alias-name-fields">
                 <AliasField
                   id="display-name"
                   label="Display name"
                   bind:value={draft.values.display_name}
                   hint="Leave blank to use Discord"
+                  placeholder={ownProfile
+                    ? (configuration.identity.discord_name ?? 'Discord name')
+                    : 'Discord name'}
                 />
                 <div class="field-cell alias-general">
                   <label class="field-label" for="new-alias">General aliases</label>
@@ -513,30 +585,12 @@
               </div>
             </section>
             <section
-              class="panel panel-stack flush-panel alias-section alias-apps"
-              aria-labelledby="apps-heading"
-            >
-              <div class="panel-heading"><h2 id="apps-heading">App aliases</h2></div>
-              <div class="field-grid">
-                {#each configuration.scopes as scope}<AliasField
-                    id={`app-alias-${scope.key}`}
-                    label={scope.label}
-                    appScope={scope.key}
-                    bind:value={
-                      () => draft?.values.app_aliases[scope.key] ?? '',
-                      (value) => {
-                        if (draft) draft.values.app_aliases[scope.key] = value;
-                      }
-                    }
-                  />{/each}
-              </div>
-              {#if !configuration.scopes.length}<p class="alias-empty">No apps available.</p>{/if}
-            </section>
-            <section
-              class="panel panel-stack flush-panel alias-section"
+              class="panel panel-stack flush-panel alias-section alias-accounts"
               aria-labelledby="accounts-heading"
             >
-              <div class="panel-heading"><h2 id="accounts-heading">Linked accounts</h2></div>
+              <div class="panel-heading">
+                <h2 id="accounts-heading"><Icon name="link" />Linked accounts</h2>
+              </div>
               <div class="field-grid">
                 {#each linkedAccounts as account}<AliasField
                     id={account.key}
@@ -547,47 +601,70 @@
                     bind:value={draft.values[account.key]}
                   />{/each}
               </div>
+              {#if !readOnly}
+                <p class="account-note">
+                  Save other changes before you link a game-only profile. A Sudo or Root user must
+                  approve the link.
+                </p>
+              {/if}
+            </section>
+            <section
+              class="panel panel-stack flush-panel alias-section alias-apps"
+              aria-labelledby="apps-heading"
+            >
+              <div class="panel-heading">
+                <h2 id="apps-heading"><Icon name="gamepad" />App aliases</h2>
+                {#if !readOnly}<span class="heading-meta">One alias per app</span>{/if}
+              </div>
+              <div class="field-grid">
+                {#each configuration.scopes as scope}<AliasField
+                    id={`app-alias-${scope.key}`}
+                    label={scope.label}
+                    appScope={scope.key}
+                    placeholder={readOnly ? 'No alias' : '—'}
+                    bind:value={
+                      () => draft?.values.app_aliases[scope.key] ?? '',
+                      (value) => {
+                        if (draft) draft.values.app_aliases[scope.key] = value;
+                      }
+                    }
+                  />{/each}
+              </div>
+              {#if !configuration.scopes.length}<p class="alias-empty">No apps available.</p>{/if}
             </section>
           </div>
         </fieldset>
-        <footer
-          class="alias-save-bar save-bar"
-          bind:this={actionBar}
-          bind:offsetHeight={saveBarHeight}
-        >
-          <div class="alias-save-status save-bar-status" aria-live="polite">
-            <span class:changed={dirty} class="alias-status-dot"></span>
-            <span
-              >{saving
-                ? 'Saving changes…'
-                : loading
-                  ? 'Loading profile…'
-                  : draft.conflicted
-                    ? 'Saved profile has changed'
-                    : dirty
-                      ? 'Unsaved changes'
-                      : draft.syncPending
-                        ? 'Authority sync pending'
-                        : 'All changes saved'}</span
+        {#if !readOnly}<footer
+            class="alias-save-bar save-bar"
+            bind:this={actionBar}
+            bind:offsetHeight={saveBarHeight}
+          >
+            <div
+              class="alias-save-status save-bar-status"
+              class:changed={saveState === 'dirty'}
+              class:warning={saveState === 'conflict' || saveState === 'pending'}
+              aria-live="polite"
             >
-          </div>
-          <div class="alias-save-actions save-bar-actions action-group">
-            <button
-              type="button"
-              disabled={saving || loading || (!dirty && !draft.conflicted)}
-              onclick={discard}
-              ><Icon name={draft.conflicted ? 'folder' : 'undo'} />{draft.conflicted
-                ? 'Reload profile'
-                : 'Discard changes'}</button
-            >
-            <button
-              class="primary"
-              type="submit"
-              disabled={saving || loading || draft.conflicted || !dirty}
-              ><Icon name="save" />{saving ? 'Saving…' : 'Save changes'}</button
-            >
-          </div>
-        </footer>
+              <Icon name={saveStates[saveState].icon} spin={saving || loading} />
+              <span>{saveStates[saveState].text}</span>
+            </div>
+            <div class="alias-save-actions save-bar-actions action-group">
+              <button
+                type="button"
+                disabled={saving || loading || (!dirty && !draft.conflicted)}
+                onclick={discard}
+                ><Icon name={draft.conflicted ? 'folder' : 'undo'} />{draft.conflicted
+                  ? 'Reload profile'
+                  : 'Discard changes'}</button
+              >
+              <button
+                class="primary"
+                type="submit"
+                disabled={saving || loading || draft.conflicted || !dirty}
+                ><Icon name="save" />{saving ? 'Saving…' : 'Save changes'}</button
+              >
+            </div>
+          </footer>{/if}
       </form>
     {/if}
   </div>
@@ -599,8 +676,110 @@
     align-items: stretch;
     padding: 0;
   }
+  .alias-person,
+  .directory-link,
+  .alias-section h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .alias-person {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 12px;
+  }
+  .profile-avatar {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: var(--mod-accent-surface);
+    color: var(--mod-accent-text);
+    flex: 0 0 40px;
+    height: 40px;
+    border-radius: 50%;
+    font-size: 1.3rem;
+  }
+  .profile-avatar :global(img) {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .profile-owner {
+    display: grid;
+    padding: 12px 4px;
+    font-size: 0.92rem;
+  }
+  .profile-owner span,
+  .mode {
+    font-size: 0.76rem;
+    color: var(--mod-muted);
+  }
+  .mode {
+    color: var(--mod-warning-text);
+  }
   .alias-user-select {
     flex: 1;
+  }
+  .alias-user-select select {
+    width: 100%;
+    min-width: 0;
+  }
+  .discord-id,
+  .directory-link {
+    padding: 8px 12px;
+    border-inline-start: 1px solid var(--mod-border);
+  }
+  .discord-id {
+    display: grid;
+    align-items: center;
+    min-width: 0;
+    width: min(33%, 260px);
+  }
+  .directory-link {
+    justify-content: center;
+    font-size: 0.76rem;
+    font-weight: 700;
+  }
+  .directory-link:hover {
+    background: var(--mod-accent-wash);
+  }
+  .alias-section h2 :global(svg) {
+    color: var(--mod-accent-text);
+  }
+  .heading-meta {
+    color: var(--mod-muted);
+    font-size: 0.75rem;
+  }
+  .alias-accounts .field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .alias-accounts :global(input) {
+    font-family: monospace;
+    font-size: 0.8rem;
+  }
+  @media (max-width: 760px) {
+    .alias-management {
+      flex-wrap: wrap;
+    }
+    .alias-person {
+      flex-basis: 100%;
+      border-bottom: 1px solid var(--mod-border);
+    }
+    .discord-id {
+      flex: 1;
+      border: 0;
+      padding-right: 4px;
+    }
+    .directory-link {
+      gap: 4px;
+      padding: 8px;
+    }
+    .directory-link :global(svg:last-child) {
+      display: none;
+    }
+    .alias-management .alias-manual summary {
+      padding: 8px;
+    }
   }
   .alias-manual {
     position: relative;
@@ -675,7 +854,7 @@
   }
   .alias-apps {
     grid-column: 2;
-    grid-row: span 2;
+    grid-row: 1 / span 2;
   }
   .alias-apps :global(.field-cell:last-child:nth-child(odd)) {
     grid-column: 1 / -1;
@@ -722,6 +901,10 @@
     padding: 0 10px;
     font-size: 1.2rem;
   }
+  .account-note {
+    border-top: 1px solid var(--mod-border);
+  }
+  .account-note,
   .alias-empty {
     padding: 12px;
     color: var(--mod-muted);
@@ -731,14 +914,11 @@
     font-size: 0.75rem;
     color: var(--mod-muted);
   }
-  .alias-status-dot {
-    width: 6px;
-    height: 6px;
-    background: var(--mod-muted);
-    flex-shrink: 0;
+  .alias-save-status.changed {
+    color: var(--mod-accent-text);
   }
-  .alias-status-dot.changed {
-    background: var(--mod-accent);
+  .alias-save-status.warning {
+    color: var(--mod-warning-text);
   }
   .alias-loading {
     color: var(--mod-muted);
@@ -751,6 +931,35 @@
     .alias-apps {
       grid-column: auto;
       grid-row: auto;
+    }
+  }
+  @media (max-width: 430px) {
+    .alias-management:has(.alias-manual) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .alias-person,
+    .discord-id {
+      grid-column: 1;
+      padding-inline: 8px 2px;
+      gap: 0;
+    }
+    .discord-id {
+      width: auto;
+    }
+    .profile-avatar {
+      flex-basis: 32px;
+      height: 32px;
+    }
+    .alias-management:has(.alias-manual) .directory-link {
+      grid-area: 1/2;
+      border-bottom: 1px solid var(--mod-border);
+    }
+    .alias-manual {
+      grid-area: 2/2;
+    }
+    .alias-management .alias-manual summary {
+      gap: 4px;
     }
   }
   @media (max-width: 480px) {

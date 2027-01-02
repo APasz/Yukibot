@@ -181,7 +181,9 @@ class BrowserBodyLimitMiddleware:
         if not isinstance(path, str):
             raise TypeError("ASGI request path must be a string.")
         if method == "POST":
-            if path in ("/api/network/reports", PORTAL_CONNECTION_REPORT_PATH, MAP_ERROR_REPORT_PATH) or path.startswith(
+            if path in (
+                "/api/users", "/api/network/reports", PORTAL_CONNECTION_REPORT_PATH, MAP_ERROR_REPORT_PATH,
+            ) or path.startswith(
                 (
                     "/api/app-installer/", "/api/chat/", STANDARD_DRINKS_PREFIX + "/",
                     CURRENCY_PREFIX + "/", DISCORD_TIME_PREFIX + "/", UNITS_PREFIX + "/",

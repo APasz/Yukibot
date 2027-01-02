@@ -33,6 +33,8 @@ import lightbulb
 
 import _sys
 import authority_service
+import profile_service
+from profile_models import Observation
 import config
 from _activity import Activity_Manager, Provider_CPU, Provider_DISK, Provider_RAM
 from _async_utils import run_blocking
@@ -369,6 +371,7 @@ async def _run_portal() -> None:
         "set" if config.DATA_AUTHORITY_TOKEN else "missing",
     )
     acl = Access_Control()
+    profile_service.bind(acl)
     mod_web = ModWebService()
     maintenance = MaintenanceService()
     stop_event = asyncio.Event()
@@ -606,6 +609,7 @@ def _run() -> None:
     config.IS_SHUTTINGDOWN = False
     log.info(f"Running {os.getpid()}")
     profile = config.ACTIVE_BOT_PROFILE
+    profile_service.start()
     # Initialise the shared cache before Portal request workers can race on first use.
     name_cache = Name_Cache()
     if profile.name is config.BotProfileName.PORTAL:
@@ -632,7 +636,6 @@ def _run() -> None:
         f"token={'set' if config.DATA_AUTHORITY_TOKEN else 'missing'}"
     )
 
-    authority_service.upgrade_user_settings()
     bot = hikari.GatewayBot(
         token=config.env_req("BOT_TOKEN"),
         intents=hikari.Intents.ALL_UNPRIVILEGED | hikari.Intents.ALL_PRIVILEGED,
@@ -712,6 +715,7 @@ def _run() -> None:
     )
     registry = client.di.registry_for(lightbulb.di.Contexts.DEFAULT)
     acl = Access_Control()
+    profile_service.bind(acl)
     registry.register_value(Access_Control, acl)
     registry.register_value(hikari.GatewayBot, bot)
     registry.register_value(lightbulb.Client, client)
@@ -945,8 +949,8 @@ def _run() -> None:
     @client.task(lightbulb.uniformtrigger(minutes=1, wait_first=False), max_failures=100)
     async def task_authority_refresh(acl: Access_Control, names: Name_Cache, bot: hikari.GatewayBot):
         if config.DATA_AUTHORITY_MODE is config.DataAuthorityMode.REMOTE:
-            await run_blocking(names.flush_pending_mutations)
             await run_blocking(acl.reload)
+            await run_blocking(names.flush_pending_mutations)
             await run_blocking(names.refresh_from_authority)
         await sync_bot_metadata(bot, initial=False)
 
@@ -1157,6 +1161,7 @@ def _run() -> None:
     async def _route_alias_editor(event: hikari.InteractionCreateEvent):
         interaction = event.interaction
         if not interaction.user.is_bot:
+            profile_service.track(Observation(source="discord", discord_id=int(interaction.user.id)))
             await run_blocking(name_cache.set_names, interaction.member or interaction.user)
         if isinstance(interaction, hikari.ComponentInteraction):
             handled = await alias_editor.route_component(
@@ -1253,10 +1258,10 @@ def _run() -> None:
 
     @bot.listen(hikari.MessageCreateEvent)
     async def _add_names(event: hikari.MessageCreateEvent | hikari.GuildMessageCreateEvent):
-        if isinstance(event, hikari.GuildMessageCreateEvent):
-            name_cache.set_names(event.member or event.author)
-        else:
-            name_cache.set_names(event.author)
+        if not event.author.is_bot:
+            profile_service.track(Observation(source="discord", discord_id=int(event.author.id)))
+        member = event.member if isinstance(event, hikari.GuildMessageCreateEvent) else None
+        await run_blocking(name_cache.set_names, member or event.author)
 
     @bot.listen(hikari.PresenceUpdateEvent)
     async def _on_presence_update(event: hikari.PresenceUpdateEvent):
